@@ -250,23 +250,32 @@ def generate_smart_credit_covenants(
         "level": "Trọng yếu"
     })
     
-    # 2. Điều kiện sinh ra từ Rủi ro Gian lận BCTC (Beneish M-Score & Dechow F-Score)
+    # 2. Điều kiện sinh ra từ Rủi ro Dồn tích / Gian lận BCTC (Beneish M-Score & Dechow F-Score)
     m_score = ews_res.get("Beneish_M_Score", {}).get("score")
     f_score = ews_res.get("Dechow_F_Score", {}).get("score")
+    is_big4_clean = bool((qual_res or {}).get("big4_unqualified", False))
     
     if (m_score is not None and m_score > -1.78) or (f_score is not None and f_score > 1.85):
-        pre_conditions.append({
-            "code": "EWS-PRE-FRAUD",
-            "title": "Kiểm tra Hóa đơn VAT Điện tử & Hợp đồng Đầu vào/Đầu ra",
-            "content": "Đối với mỗi khế ước nhận nợ (KUNN), Chuyên viên quản lý tín dụng phải thực hiện tra cứu 100% hóa đơn GTGT đầu vào/đầu ra trên Cổng thông tin Tổng cục Thuế (tracuuhoadon.gdt.gov.vn) để xác thực tính hợp pháp, không giải ngân đối với hóa đơn doanh nghiệp rủi ro cao về thuế.",
-            "level": "Cảnh báo Đỏ (Gian lận BCTC)"
-        })
-        post_conditions.append({
-            "code": "EWS-POST-AUDIT",
-            "title": "Yêu cầu Kiểm toán Độc lập uy tín",
-            "content": "Khách hàng phải thuê công ty kiểm toán độc lập thuộc danh sách các hãng kiểm toán uy tín (Big 4 hoặc Top 10 tại Việt Nam) thực hiện kiểm toán Báo cáo tài chính năm.",
-            "level": "Cảnh báo Đỏ"
-        })
+        if is_big4_clean:
+            post_conditions.append({
+                "code": "EWS-POST-CF",
+                "title": "Theo dõi Chu kỳ Thu tiền & Đối chiếu Chứng từ Giải ngân",
+                "content": "BCTC đã được Big 4 kiểm toán chấp nhận toàn phần; đối với biến động dồn tích vốn lưu động, Đơn vị kinh doanh định kỳ đối chiếu tiến độ thu tiền thực tế theo từng khế ước nhận nợ (KUNN).",
+                "level": "Trọng yếu"
+            })
+        else:
+            pre_conditions.append({
+                "code": "EWS-PRE-FRAUD",
+                "title": "Kiểm tra Hóa đơn VAT Điện tử & Hợp đồng Đầu vào/Đầu ra",
+                "content": "Đối với mỗi khế ước nhận nợ (KUNN), Chuyên viên quản lý tín dụng phải thực hiện tra cứu 100% hóa đơn GTGT đầu vào/đầu ra trên Cổng thông tin Tổng cục Thuế (tracuuhoadon.gdt.gov.vn) để xác thực tính hợp pháp, không giải ngân đối với hóa đơn doanh nghiệp rủi ro cao về thuế.",
+                "level": "Cảnh báo Đỏ (Gian lận BCTC)"
+            })
+            post_conditions.append({
+                "code": "EWS-POST-AUDIT",
+                "title": "Yêu cầu Kiểm toán Độc lập uy tín",
+                "content": "Khách hàng phải thuê công ty kiểm toán độc lập thuộc danh sách các hãng kiểm toán uy tín (Big 4 hoặc Top 10 tại Việt Nam) thực hiện kiểm toán Báo cáo tài chính năm.",
+                "level": "Cảnh báo Đỏ"
+            })
 
     # 3. Điều kiện sinh ra từ Thao túng hoạt động thực (Roychowdhury REM)
     prod_score = ews_res.get("Abnormal_PROD", {}).get("score")
@@ -364,15 +373,23 @@ def build_credit_risk_matrix(
     # 2. Rủi ro Gian lận & Tính xác thực BCTC
     m_score = ews_res.get("Beneish_M_Score", {}).get("score")
     f_score = ews_res.get("Dechow_F_Score", {}).get("score")
+    is_big4_clean = bool((qual_res or {}).get("big4_unqualified", False))
     
     if (m_score is not None and m_score > -1.78) or (f_score is not None and f_score > 1.85):
         m_str = f"{m_score:.2f}" if m_score is not None else "N/A"
         f_str = f"{f_score:.2f}" if f_score is not None else "N/A"
-        matrix.append({
-            "category": "Rủi ro Tính Xác thực BCTC",
-            "risk_detail": f"Mô hình cảnh báo gian lận phát hiện dấu hiệu bất thường (Beneish M-Score = {m_str} > -1.78 hoặc Dechow F-Score = {f_str} > 1.85). Xác suất doanh nghiệp ghi nhận doanh thu non hoặc bóp méo chi phí là đáng kể.",
-            "mitigation": "Không phê duyệt giải ngân dựa trên BCTC nội bộ chưa xác thực. Bắt buộc tra cứu hóa đơn điện tử tại Cổng Tổng cục Thuế và đối chiếu sao kê tài khoản ngân hàng để xác nhận dòng tiền thanh toán thực."
-        })
+        if is_big4_clean:
+            matrix.append({
+                "category": "Chất lượng Dồn tích & Dòng tiền",
+                "risk_detail": f"BCTC năm đã được Big 4 kiểm toán chấp nhận toàn phần. Chỉ báo tham khảo Beneish M ({m_str}) / Dechow F ({f_str}) ghi nhận biến động dồn tích vốn lưu động và khoản phải thu theo chu kỳ kinh doanh.",
+                "mitigation": "Bám sát tiến độ thu hồi công nợ đầu ra và đối chiếu dòng tiền về tài khoản thanh toán tại Ngân hàng theo từng kỳ giải ngân."
+            })
+        else:
+            matrix.append({
+                "category": "Rủi ro Tính Xác thực BCTC",
+                "risk_detail": f"Mô hình cảnh báo gian lận phát hiện dấu hiệu bất thường (Beneish M-Score = {m_str} > -1.78 hoặc Dechow F-Score = {f_str} > 1.85). Xác suất doanh nghiệp ghi nhận doanh thu non hoặc bóp méo chi phí là đáng kể.",
+                "mitigation": "Không phê duyệt giải ngân dựa trên BCTC nội bộ chưa xác thực. Bắt buộc tra cứu hóa đơn điện tử tại Cổng Tổng cục Thuế và đối chiếu sao kê tài khoản ngân hàng để xác nhận dòng tiền thanh toán thực."
+            })
     else:
         matrix.append({
             "category": "Rủi ro Tính Xác thực BCTC",

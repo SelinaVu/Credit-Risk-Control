@@ -34,6 +34,9 @@ SECTOR_MAPPING = {
     'Bán lẻ': 'Consumer Goods (Hàng tiêu dùng)',
     'Dược phẩm và Y tế': 'Consumer Goods (Hàng tiêu dùng)',
     'Y tế': 'Consumer Goods (Hàng tiêu dùng)',
+    'Chăm sóc sức khỏe': 'Consumer Goods (Hàng tiêu dùng)',
+    'Bán buôn': 'Consumer Goods (Hàng tiêu dùng)',
+    'Dịch vụ lưu trú, ăn uống, giải trí': 'Consumer Goods (Hàng tiêu dùng)',
     'Consumer Goods': 'Consumer Goods (Hàng tiêu dùng)',
     'Hàng tiêu dùng': 'Consumer Goods (Hàng tiêu dùng)',
     
@@ -54,6 +57,7 @@ SECTOR_MAPPING = {
     'Dầu khí': 'Oil & Gas (Dầu khí)',
     'Oil & Gas': 'Oil & Gas (Dầu khí)',
     'Năng lượng': 'Oil & Gas (Dầu khí)',
+    'Tiện ích': 'Oil & Gas (Dầu khí)',
     'Điện, nước & xăng dầu khí đốt': 'Oil & Gas (Dầu khí)',
     
     'Công nghệ và thông tin': 'Technology (Công nghệ)',
@@ -189,10 +193,10 @@ def run_ols_regression(X_vals, y_vals):
         'adj_r2': float(adj_r2)
     }
 
-def process_and_run_regressions(file_path):
+def process_and_run_regressions(file_path, target_metric="z_prime"):
     """
-    Đọc tệp Panel Data, ánh xạ ngành, tính toán Z'-Score, chạy hồi quy bậc hai OLS
-    và trả về hệ số đòn bẩy tối ưu cùng các thông số thống kê.
+    Đọc tệp Panel Data, ánh xạ ngành, tính toán chỉ tiêu phụ thuộc (z_prime, roa, hoặc ebit_ta),
+    chạy hồi quy bậc hai OLS và trả về hệ số đòn bẩy tối ưu cùng các thông số thống kê.
     """
     # 1. Kiểm tra định dạng tệp và nạp dữ liệu
     _, ext = os.path.splitext(file_path)
@@ -258,8 +262,18 @@ def process_and_run_regressions(file_path):
         df['mapped_industry'] = df['raw_ind'].map(SECTOR_MAPPING)
     else:
         df['mapped_industry'] = np.nan
-        
-    # Cách 2: Bổ sung từ từ điển SYMBOL_TO_SECTOR_DICT
+
+    # Cách 2: Bổ sung từ bảng phân ngành Vnstock đã lưu (nếu có)
+    sector_csv = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "vnstock_sector_map.csv")
+    if os.path.exists(sector_csv):
+        try:
+            df_vns = pd.read_csv(sector_csv)
+            vns_map = dict(zip(df_vns['symbol'].astype(str).str.strip().str.upper(), df_vns['industry_name']))
+            df['mapped_industry'] = df['mapped_industry'].fillna(df['symbol'].map(vns_map).map(SECTOR_MAPPING))
+        except Exception:
+            pass
+
+    # Cách 3: Bổ sung từ từ điển SYMBOL_TO_SECTOR_DICT
     df['mapped_industry'] = df['mapped_industry'].fillna(df['symbol'].map(SYMBOL_TO_SECTOR_DICT))
 
     # Lọc các dòng đã có phân ngành chuẩn
@@ -267,9 +281,15 @@ def process_and_run_regressions(file_path):
     if len(df) == 0:
         raise ValueError("Không khớp được mã cổ phiếu nào với 5 nhóm ngành chuẩn. Hãy kiểm tra lại cột 'Mã chứng khoán'.")
         
-    # 4. Tính toán các thành phần của Altman Z'-Score
+    # 4. Tính toán các thành phần tài chính
     for col in ['ca', 'cl', 're', 'ebt', 'interest', 'eq', 'sales']:
         df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+    if 'Net_Income\n[60]' in df_renamed.columns:
+        df['ni'] = pd.to_numeric(df_renamed.loc[df.index, 'Net_Income\n[60]'], errors='coerce').fillna(0)
+    elif 'Net_Income' in df_renamed.columns:
+        df['ni'] = pd.to_numeric(df_renamed.loc[df.index, 'Net_Income'], errors='coerce').fillna(0)
+    else:
+        df['ni'] = df['ebt'] * 0.8
     
     df['x1'] = (df['ca'] - df['cl']) / df['ta']
     df['x2'] = df['re'] / df['ta']
@@ -277,6 +297,8 @@ def process_and_run_regressions(file_path):
     df['x4'] = np.where(df['liab'] > 0, df['eq'] / df['liab'], 0)
     df['x5'] = df['sales'] / df['ta']
     df['lev'] = df['liab'] / df['ta']
+    df['roa'] = df['ni'] / df['ta']
+    df['ebit_ta'] = df['x3']
     
     # 5. Chạy hồi quy Panel OLS cho từng nhóm ngành
     results = {}
@@ -284,22 +306,25 @@ def process_and_run_regressions(file_path):
         if len(group) < 15:
             continue
             
-        # Winsorize components tại 1% và 99%
-        x1_w = np.asarray(stats.mstats.winsorize(group['x1'].values, limits=[0.01, 0.01]), dtype=float)
-        x2_w = np.asarray(stats.mstats.winsorize(group['x2'].values, limits=[0.01, 0.01]), dtype=float)
-        x3_w = np.asarray(stats.mstats.winsorize(group['x3'].values, limits=[0.01, 0.01]), dtype=float)
-        x4_w = np.asarray(stats.mstats.winsorize(group['x4'].values, limits=[0.01, 0.01]), dtype=float)
-        x5_w = np.asarray(stats.mstats.winsorize(group['x5'].values, limits=[0.01, 0.01]), dtype=float)
-        
-        # Altman Z'-Score (Phiên bản thị trường mới nổi)
-        z_prime = 0.717 * x1_w + 0.847 * x2_w + 3.107 * x3_w + 0.420 * x4_w + 0.998 * x5_w
         lev_w = np.asarray(stats.mstats.winsorize(group['lev'].values, limits=[0.01, 0.01]), dtype=float)
-        z_prime_w = np.asarray(stats.mstats.winsorize(z_prime, limits=[0.01, 0.01]), dtype=float)
+        if target_metric == "roa":
+            dep_w = np.asarray(stats.mstats.winsorize(group['roa'].values, limits=[0.01, 0.01]), dtype=float)
+        elif target_metric == "ebit_ta":
+            dep_w = np.asarray(stats.mstats.winsorize(group['ebit_ta'].values, limits=[0.01, 0.01]), dtype=float)
+        else:
+            # Winsorize components tại 1% và 99%
+            x1_w = np.asarray(stats.mstats.winsorize(group['x1'].values, limits=[0.01, 0.01]), dtype=float)
+            x2_w = np.asarray(stats.mstats.winsorize(group['x2'].values, limits=[0.01, 0.01]), dtype=float)
+            x3_w = np.asarray(stats.mstats.winsorize(group['x3'].values, limits=[0.01, 0.01]), dtype=float)
+            x4_w = np.asarray(stats.mstats.winsorize(group['x4'].values, limits=[0.01, 0.01]), dtype=float)
+            x5_w = np.asarray(stats.mstats.winsorize(group['x5'].values, limits=[0.01, 0.01]), dtype=float)
+            z_prime = 0.717 * x1_w + 0.847 * x2_w + 3.107 * x3_w + 0.420 * x4_w + 0.998 * x5_w
+            dep_w = np.asarray(stats.mstats.winsorize(z_prime, limits=[0.01, 0.01]), dtype=float)
         
         X_vals = np.column_stack([lev_w, lev_w ** 2])
         
         # Chạy OLS
-        model_stats = run_ols_regression(X_vals, z_prime_w)
+        model_stats = run_ols_regression(X_vals, dep_w)
         
         b0 = model_stats['beta'][0]
         b1 = model_stats['beta'][1]
@@ -320,7 +345,7 @@ def process_and_run_regressions(file_path):
             'adj_r2': model_stats['adj_r2'],
             'opt_lev': opt_lev,
             'lev_data': lev_w.tolist(),
-            'z_data': z_prime_w.tolist()
+            'z_data': dep_w.tolist()
         }
         
     return results

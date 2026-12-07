@@ -24,17 +24,20 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r requirements.txt
 
 # Sao chép toàn bộ mã nguồn ứng dụng và tài nguyên cần thiết
+COPY streamlit_app.py /app/
 COPY fintrust_app.py /app/
+COPY src/ /app/src/
+COPY .streamlit/config.toml /app/.streamlit/config.toml
 COPY credit_underwriting_engine.py /app/
 COPY pdf_report_generator.py /app/
 COPY u_curve_regression.py /app/
 COPY best_ews_model.joblib /app/
 COPY industry_opt_lev.json /app/
 COPY Fintech_EWS_GroundTruth_Template.xlsx /app/
-COPY fintrust_ews.db /app/
+COPY data/vnstock_sector_map.csv /app/data/vnstock_sector_map.csv
 
 # Khai báo cổng chạy Streamlit
 EXPOSE 8501
 
 # Thiết lập điểm chạy chính của container
-ENTRYPOINT ["streamlit", "run", "fintrust_app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+ENTRYPOINT ["streamlit", "run", "streamlit_app.py", "--server.port=8501", "--server.address=0.0.0.0"]

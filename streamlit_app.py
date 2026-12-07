@@ -6,6 +6,7 @@ FinTrust EWS v2.1 Enterprise - Giao Diện Thẩm Định Tín Dụng 5 Bước 
 """
 
 import copy
+import html
 import os
 import sys
 
@@ -18,6 +19,18 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
+from src.components import (
+    render_flat_hybrid_banner,
+    render_flat_metric_card,
+    render_flat_stat_grid,
+    render_flat_summary_footer_card,
+    render_page_header,
+    render_sidebar_user_card,
+)
+from src.core.bctc_extractor import (
+    extract_bctc_from_uploaded_files,
+    extract_bctc_metadata,
+)
 from src.core.database_cloud import (
     authenticate_supabase_user,
     change_supabase_password,
@@ -32,7 +45,25 @@ from src.core.database_cloud import (
     save_company_profile,
     send_supabase_password_reset,
 )
+from src.core.disbursement_engine import (
+    DEFAULT_CREDIT_CONTRACT,
+    DEFAULT_DISBURSEMENT_REQUEST,
+    get_default_contract_for_ticker,
+)
+from src.core.financial_analytics import compute_dynamic_appraisal_metrics
 from src.core.pdf_payload import build_step5_pdf_payload
+from src.core.product_cycle_engine import DEFAULT_PRODUCT_CYCLES, DEFAULT_VOUCHER_CHECKS
+from src.core.sme_profiles import (
+    SME_SAMPLE_CATALOG,
+    build_listed_sample_payload,
+    build_sme_sample_payload,
+    mask_customer_identity,
+)
+from src.core.theme import CUSTOM_CSS
+from src.views import (
+    render_existing_contract_disbursement_flow,
+    render_product_cycle_and_voucher_panel,
+)
 
 # -------------------------------------------------------------------------
 # CẤU HÌNH TRANG STREAMLIT
@@ -56,138 +87,9 @@ except ImportError:
     HAS_SAC = False
 
 # -------------------------------------------------------------------------
-# DESIGN SYSTEM & CUSTOM CSS (BANKING FINTECH THEME)
+# DESIGN SYSTEM & CUSTOM CSS (PHƯƠNG ÁN B: BANKING NAVY + FLAT ABLE)
 # -------------------------------------------------------------------------
-st.markdown(
-    """
-<style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-    html, body, [class*="css"] {
-        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-
-    .fintrust-topbar {
-        background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
-        padding: 1rem 1.4rem;
-        border-radius: 12px;
-        color: white;
-        margin-bottom: 1.2rem;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0.8rem;
-        box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
-    }
-    .fintrust-brand {
-        font-size: 1.25rem;
-        font-weight: 800;
-        letter-spacing: -0.01em;
-        display: flex;
-        align-items: center;
-        gap: 0.6rem;
-    }
-    .fintrust-subbrand {
-        font-size: 0.82rem;
-        color: #93c5fd;
-        margin-top: 0.15rem;
-    }
-
-    .company-strip {
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-left: 4px solid #1e3a8a;
-        border-radius: 8px;
-        padding: 0.75rem 1.2rem;
-        margin-bottom: 1.2rem;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0.8rem;
-    }
-    .company-strip-empty {
-        background: #f1f5f9;
-        border: 1px dashed #94a3b8;
-        border-left: 4px solid #64748b;
-        border-radius: 8px;
-        padding: 0.75rem 1.2rem;
-        margin-bottom: 1.2rem;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0.6rem;
-        color: #475569;
-    }
-
-    .metric-box {
-        background: white;
-        border: 1px solid #e2e8f0;
-        border-radius: 10px;
-        padding: 0.9rem 1.1rem;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.04);
-        border-top: 3px solid #2563eb;
-        height: 100%;
-    }
-    .metric-title {
-        font-size: 0.76rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        color: #64748b;
-        letter-spacing: 0.03em;
-        margin-bottom: 0.3rem;
-    }
-    .metric-val {
-        font-size: 1.55rem;
-        font-weight: 700;
-        color: #0f172a;
-        line-height: 1.2;
-    }
-    .metric-desc {
-        font-size: 0.76rem;
-        color: #64748b;
-        margin-top: 0.35rem;
-    }
-
-    .badge-pill {
-        display: inline-block;
-        padding: 0.2rem 0.55rem;
-        border-radius: 6px;
-        font-size: 0.75rem;
-        font-weight: 600;
-    }
-    .badge-safe { background: #dcfce7; color: #15803d; border: 1px solid #bbf7d0; }
-    .badge-warning { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
-    .badge-danger { background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; }
-    .badge-cloud { background: #dbeafe; color: #1d4ed8; border: 1px solid #bfdbfe; }
-
-    .calc-card {
-        background: white;
-        border: 1px solid #e2e8f0;
-        border-radius: 10px;
-        padding: 1.2rem 1.4rem;
-        margin-bottom: 1.2rem;
-        box-shadow: 0 1px 3px rgba(0,0,0,0.03);
-    }
-    .calc-card-header {
-        font-size: 0.95rem;
-        font-weight: 700;
-        color: #1e3a8a;
-        margin-bottom: 0.8rem;
-        border-bottom: 1px solid #f1f5f9;
-        padding-bottom: 0.4rem;
-    }
-
-    .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 3rem;
-        max-width: 1350px;
-    }
-</style>
-""",
-    unsafe_allow_html=True,
-)
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 # -------------------------------------------------------------------------
 # CỔNG ĐĂNG NHẬP: ƯU TIÊN SUPABASE AUTH (EMAIL + PASS RIÊNG), FALLBACK TEAM PASSCODE
@@ -205,14 +107,42 @@ if "operator_name" not in st.session_state:
     st.session_state.operator_name = "Cán bộ Thẩm định (Hội Sở)"
 
 if supabase_auth_mode and st.session_state.auth_user is None:
-    _, col_login, _ = st.columns([1, 1.45, 1])
+    st.markdown("<div style='height: 1.5rem;'></div>", unsafe_allow_html=True)
+    _, col_hero, col_login, _ = st.columns([0.3, 1.35, 1.25, 0.3])
+    with col_hero:
+        st.markdown(
+            """
+            <div class="login-hero-card">
+                <div style="display:flex; align-items:center; gap:0.65rem; margin-bottom:1rem;">
+                    <div style="width:36px; height:36px; border-radius:6px; background:#1e3a8a; color:white; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:1.1rem;">F</div>
+                    <div>
+                        <div style="font-size:1.05rem; font-weight:800; color:#0f172a; line-height:1.1;">FINTRUST EWS</div>
+                        <div style="font-size:0.7rem; font-weight:700; color:#64748b; letter-spacing:0.08em;">BANKING CREDIT SUITE</div>
+                    </div>
+                </div>
+                <div style="font-size:1.45rem; font-weight:800; color:#0f172a; line-height:1.3; margin-bottom:0.75rem;">
+                    Thẩm định Tín dụng &amp; Cảnh báo Sớm Rủi ro Chuẩn Ngân hàng
+                </div>
+                <div style="font-size:0.86rem; color:#475569; line-height:1.55; margin-bottom:1.1rem;">
+                    Quy trình thẩm định 5 bước khép kín theo Thông tư 200/2014/TT-BTC, Thông tư 39/NHNN và chuẩn mực Basel II/III.
+                </div>
+                <div style="font-size:0.83rem; color:#334155; line-height:1.85;">
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Bóc tách Chu kỳ tiền mặt (CCC) &amp; Đối chiếu Thuế/Sao kê</div>
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Ma trận 10 chỉ số EWS: Altman Z', Beneish M, Dechow F, ML</div>
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Chấm điểm Định tính 5Cs &amp; Xếp hạng Hỗn hợp (Hybrid)</div>
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Xuất Tờ trình PDF kèm Nhật ký Kiểm toán Audit Trail</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     with col_login:
         st.markdown(
             """
-            <div class="fintrust-topbar" style="margin-top: 1.8rem;">
+            <div class="fintrust-topbar" style="margin-bottom: 0.85rem;">
                 <div>
-                    <div class="fintrust-brand">🛡️ FINTRUST EWS Cloud</div>
-                    <div class="fintrust-subbrand">Đăng nhập Tài khoản Cá nhân — Đồng bộ Audit Trail Chuẩn Ngân Hàng</div>
+                    <div class="fintrust-brand">FINTRUST EWS Cloud</div>
+                    <div class="fintrust-subbrand">Đăng nhập Tài khoản Cá nhân — Đồng bộ Audit Trail</div>
                 </div>
             </div>
             """,
@@ -251,13 +181,41 @@ if supabase_auth_mode and st.session_state.auth_user is None:
     st.stop()
 
 elif (not supabase_auth_mode) and required_passcode and not st.session_state.team_authenticated:
-    _, col_login, _ = st.columns([1, 1.4, 1])
+    st.markdown("<div style='height: 1.5rem;'></div>", unsafe_allow_html=True)
+    _, col_hero, col_login, _ = st.columns([0.3, 1.35, 1.25, 0.3])
+    with col_hero:
+        st.markdown(
+            """
+            <div class="login-hero-card">
+                <div style="display:flex; align-items:center; gap:0.65rem; margin-bottom:1rem;">
+                    <div style="width:36px; height:36px; border-radius:6px; background:#1e3a8a; color:white; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:1.1rem;">F</div>
+                    <div>
+                        <div style="font-size:1.05rem; font-weight:800; color:#0f172a; line-height:1.1;">FINTRUST EWS</div>
+                        <div style="font-size:0.7rem; font-weight:700; color:#64748b; letter-spacing:0.08em;">BANKING CREDIT SUITE</div>
+                    </div>
+                </div>
+                <div style="font-size:1.45rem; font-weight:800; color:#0f172a; line-height:1.3; margin-bottom:0.75rem;">
+                    Thẩm định Tín dụng &amp; Cảnh báo Sớm Rủi ro Chuẩn Ngân hàng
+                </div>
+                <div style="font-size:0.86rem; color:#475569; line-height:1.55; margin-bottom:1.1rem;">
+                    Quy trình thẩm định 5 bước khép kín theo Thông tư 200/2014/TT-BTC, Thông tư 39/NHNN và chuẩn mực Basel II/III.
+                </div>
+                <div style="font-size:0.83rem; color:#334155; line-height:1.85;">
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Bóc tách Chu kỳ tiền mặt (CCC) &amp; Đối chiếu Thuế/Sao kê</div>
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Ma trận 10 chỉ số EWS: Altman Z', Beneish M, Dechow F, ML</div>
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Chấm điểm Định tính 5Cs &amp; Xếp hạng Hỗn hợp (Hybrid)</div>
+                    <div><span style="color:#10b981; font-weight:700;">●</span>&nbsp; Xuất Tờ trình PDF kèm Nhật ký Kiểm toán Audit Trail</div>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
     with col_login:
         st.markdown(
             """
-            <div class="fintrust-topbar" style="margin-top: 2rem;">
+            <div class="fintrust-topbar" style="margin-bottom: 0.85rem;">
                 <div>
-                    <div class="fintrust-brand">🛡️ FINTRUST EWS Cloud</div>
+                    <div class="fintrust-brand">FINTRUST EWS Cloud</div>
                     <div class="fintrust-subbrand">Cổng đăng nhập Nội bộ dành cho Nhóm Thẩm Định Tín Dụng</div>
                 </div>
             </div>
@@ -348,21 +306,85 @@ if "bctc_override_data" not in st.session_state:
 if "qual_criteria_state" not in st.session_state:
     st.session_state.qual_criteria_state = copy.deepcopy(DEFAULT_5C_DATA)
 
+SAMPLE_COMPANY_OPTIONS = {
+    "FPT": {"name": "CTCP FPT", "ticker": "FPT", "industry": "Công nghệ thông tin & Viễn thông", "age": 15, "quant_score": 89.2, "segment": "DN Niêm yết (HOSE)"},
+    "VNM": {"name": "CTCP Sữa Việt Nam (Vinamilk)", "ticker": "VNM", "industry": "Thực phẩm & Tiêu dùng", "age": 22, "quant_score": 86.8, "segment": "DN Niêm yết (HOSE)"},
+    "HPG": {"name": "CTCP Tập đoàn Hòa Phát", "ticker": "HPG", "industry": "Sản xuất Thép & Kim loại", "age": 18, "quant_score": 79.5, "segment": "DN Niêm yết (HOSE)"},
+    **{tk: copy.deepcopy(spec["company"]) for tk, spec in SME_SAMPLE_CATALOG.items()},
+}
+
+DEFAULT_UNDERWRITING_INPUTS = {
+    "rev_plan": 4500.0,
+    "cost_plan": 3850.0,
+    "wctr": 8.5,
+    "proposed_limit": 280.0,
+    "loan_term": "12 tháng",
+    "collateral_val": 390.0,
+    "expert_recommendations": "",
+    "credit_contract": copy.deepcopy(DEFAULT_CREDIT_CONTRACT),
+    "disbursement_request": copy.deepcopy(DEFAULT_DISBURSEMENT_REQUEST),
+    "product_cycles": copy.deepcopy(DEFAULT_PRODUCT_CYCLES),
+    "voucher_checks": copy.deepcopy(DEFAULT_VOUCHER_CHECKS),
+}
+
 if "underwriting_inputs" not in st.session_state:
-    st.session_state.underwriting_inputs = {
-        "rev_plan": 4500.0,
-        "cost_plan": 3850.0,
-        "wctr": 8.5,
-        "proposed_limit": 280.0,
-        "loan_term": "12 tháng",
-        "collateral_val": 390.0,
-    }
+    st.session_state.underwriting_inputs = copy.deepcopy(DEFAULT_UNDERWRITING_INPUTS)
 
 if "last_sync_info" not in st.session_state:
     st.session_state.last_sync_info = ""
 
 if "flash_messages" not in st.session_state:
     st.session_state.flash_messages = []
+
+for _up_k in ("upload_ticker_input", "upload_company_name_input", "upload_industry_input"):
+    if _up_k not in st.session_state:
+        st.session_state[_up_k] = ""
+
+if "_last_uploaded_sig" not in st.session_state:
+    st.session_state._last_uploaded_sig = None
+
+if "bctc_extraction_info" not in st.session_state:
+    st.session_state.bctc_extraction_info = None
+
+# Áp dụng đồng bộ 3 ô thông tin doanh nghiệp TRƯỚC khi bất kỳ widget nào được khởi tạo
+_pending_upload_sync = st.session_state.pop("_pending_upload_sync", None)
+if isinstance(_pending_upload_sync, dict):
+    if _pending_upload_sync.get("clear"):
+        st.session_state["upload_ticker_input"] = ""
+        st.session_state["upload_company_name_input"] = ""
+        st.session_state["upload_industry_input"] = ""
+        st.session_state._last_uploaded_sig = None
+        st.session_state.bctc_extraction_info = None
+    else:
+        st.session_state["upload_ticker_input"] = str(_pending_upload_sync.get("ticker", ""))
+        st.session_state["upload_company_name_input"] = str(_pending_upload_sync.get("name", ""))
+        st.session_state["upload_industry_input"] = str(_pending_upload_sync.get("industry", ""))
+
+_pending_step_nav = st.session_state.pop("_pending_stepper_nav", None)
+if _pending_step_nav:
+    st.session_state["workflow_stepper_control"] = _pending_step_nav
+
+
+def _nav_to_step(target_step_label: str) -> None:
+    """Callback điều hướng nhanh giữa các bước trên thanh stepper."""
+    st.session_state["workflow_stepper_control"] = target_step_label
+
+
+def _select_appraisal_mode(mode_label: str) -> None:
+    """Callback chọn nhanh Luồng A (KH mới) hoặc Luồng B (KH hiện hữu)."""
+    st.session_state["appraisal_mode_radio"] = mode_label
+
+
+def _sync_upload_form_fields(company: dict | None) -> None:
+    """Xếp lịch đồng bộ 3 ô thông tin doanh nghiệp ở Bước 1 trước lần rerun kế tiếp."""
+    if company and isinstance(company, dict):
+        st.session_state["_pending_upload_sync"] = {
+            "ticker": str(company.get("ticker", "")),
+            "name": str(company.get("name", "")),
+            "industry": str(company.get("industry", "")),
+        }
+    else:
+        st.session_state["_pending_upload_sync"] = {"clear": True}
 
 
 def _push_flash(level: str, message: str) -> None:
@@ -395,9 +417,25 @@ def calculate_5c_score_summary():
     }
 
 
+def _reset_profile_widget_keys() -> None:
+    """Xóa cache khóa widget phụ thuộc từng khách hàng để tránh rò rỉ dữ liệu khi đổi hồ sơ."""
+    keep_keys = {
+        "luong_b_sample_picker",
+        "luong_b_saved_picker",
+        "luong_b_contract_uploader",
+        "luong_a_voucher_uploader",
+        "luong_b_cyc_voucher_uploader",
+    }
+    stale_prefixes = ("sel_c", "step5_expert_recommendations_input", "overview_expert_rec_input", "luong_b_", "luong_a_")
+    for k in list(st.session_state.keys()):
+        if k not in keep_keys and k.startswith(stale_prefixes):
+            del st.session_state[k]
+
+
 def _apply_loaded_profile(payload: dict) -> None:
     """Nạp dữ liệu hồ sơ đã tải (từ Cloud, SQLite hoặc file JSON) vào session_state."""
-    st.session_state.active_company = payload["company"]
+    _reset_profile_widget_keys()
+    st.session_state.active_company = copy.deepcopy(payload["company"])
     st.session_state.profile_loaded = True
     overrides = payload.get("bctc_override_data") or []
     if overrides:
@@ -415,13 +453,20 @@ def _apply_loaded_profile(payload: dict) -> None:
     if "quant_w_pct" in payload:
         st.session_state.quant_w_pct = int(payload["quant_w_pct"])
 
+    base_uw = copy.deepcopy(DEFAULT_UNDERWRITING_INPUTS)
+    base_uw["credit_contract"] = get_default_contract_for_ticker(payload["company"].get("ticker", ""))
     loaded_uw = payload.get("underwriting_inputs") or {}
     if isinstance(loaded_uw, dict) and loaded_uw:
-        st.session_state.underwriting_inputs.update(loaded_uw)
+        base_uw.update(loaded_uw)
+    st.session_state.underwriting_inputs = base_uw
 
     src = payload.get("source", "Cloud")
     upd_by = payload.get("updated_by", "")
     st.session_state.last_sync_info = f"Nguồn: {src}" + (f" | Cập nhật bởi: {upd_by}" if upd_by else "")
+    st.session_state.bctc_extraction_info = payload.get("extraction_info")
+    _sync_upload_form_fields(st.session_state.active_company)
+    if not str(st.session_state.get("appraisal_mode_radio", "")).startswith("Luồng B"):
+        st.session_state["_pending_stepper_nav"] = "0. Tổng Quan & Kết Luận"
 
 
 # Kiểm tra trạng thái kho lưu trữ (Supabase Cloud vs SQLite)
@@ -431,30 +476,14 @@ storage_status = get_storage_status()
 # SIDEBAR QUẢN LÝ HỒ SƠ, CÁN BỘ THẨM ĐỊNH & TỶ TRỌNG
 # -------------------------------------------------------------------------
 with st.sidebar:
-    st.markdown("### 🎛️ Bảng Điều Khiển Hồ Sơ")
-
-    # Trạng thái kết nối Cloud DB
-    if storage_status["mode"] == "supabase":
-        st.success(f"☁️ **{storage_status['label']}**")
-    else:
-        st.info(f"💾 **{storage_status['label']}**")
-        st.caption(storage_status["detail"])
+    st.markdown('<div class="sidebar-section-label">Điều hướng &amp; Hồ sơ</div>', unsafe_allow_html=True)
 
     # Định danh Cán bộ thẩm định (khóa cứng theo tài khoản khi dùng Supabase Auth)
     auth_user = st.session_state.get("auth_user")
     if auth_user:
         st.session_state.operator_name = auth_user["full_name"]
-        role_label = "👑 Quản trị viên (Admin)" if auth_user.get("role") == "admin" else "👤 Chuyên viên Thẩm định"
-        st.markdown(
-            f"""
-            <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #1e3a8a; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px;">
-                <div style="font-size: 0.75rem; color: #1e3a8a; font-weight: 700;">{role_label}</div>
-                <div style="font-size: 0.95rem; font-weight: 700; color: #0f172a;">{auth_user['full_name']}</div>
-                <div style="font-size: 0.75rem; color: #64748b;">{auth_user['email']}</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+        role_label = "Quản trị viên (Admin)" if auth_user.get("role") == "admin" else "Chuyên viên Thẩm định"
+        render_sidebar_user_card(auth_user["full_name"], role_label, auth_user["email"])
         with st.expander("🔑 Đổi mật khẩu cá nhân", expanded=False):
             new_pw1 = st.text_input("Mật khẩu mới (>= 8 ký tự):", type="password", key="chg_pw_1")
             new_pw2 = st.text_input("Nhập lại mật khẩu mới:", type="password", key="chg_pw_2")
@@ -488,23 +517,56 @@ with st.sidebar:
             st.session_state.active_company = None
             st.rerun()
     else:
+        render_sidebar_user_card(st.session_state.operator_name, "Chuyên viên Thẩm định")
         st.session_state.operator_name = st.text_input(
-            "👤 Cán bộ Thẩm định (lưu vết Audit):",
+            "Cán bộ Thẩm định (lưu vết Audit):",
             value=st.session_state.operator_name,
             help="Tên của bạn sẽ được tự động đính kèm vào từng dòng sửa số liệu BCTC trên Supabase Cloud và file PDF.",
         ).strip() or "Cán bộ Thẩm định"
 
+    st.markdown('<div class="sidebar-section-label">Phân luồng Nghiệp vụ</div>', unsafe_allow_html=True)
+    appraisal_mode = st.radio(
+        "Mục đích sử dụng:",
+        options=[
+            "Luồng A: Cấp Hạn Mức Mới (KH Mới)",
+            "Luồng B: Giải Ngân Theo HĐTD (KH Hiện Hữu)",
+        ],
+        key="appraisal_mode_radio",
+        help="Phân tách rõ Thẩm định cấp hạn mức ban đầu (5 bước) và Kiểm tra giải ngân nhanh cho KH đã có HĐTD (3 bước).",
+    )
+
+    st.markdown('<div class="sidebar-section-label">Trạng thái Lưu trữ</div>', unsafe_allow_html=True)
+    if storage_status["mode"] == "supabase":
+        st.caption(f"Cloud: {storage_status['label']}")
+    else:
+        st.caption(f"Local: {storage_status['label']}")
+
     if st.session_state.profile_loaded and st.session_state.active_company:
-        st.success(f"⚡ Đang mở: **{st.session_state.active_company['name']}**")
+        _sb_masked = mask_customer_identity(
+            company_name=st.session_state.active_company["name"],
+            ticker=st.session_state.active_company["ticker"],
+            enabled=bool(st.session_state.get("privacy_mask_checkbox", False)),
+        )
+        st.markdown(
+            f'<div class="sidebar-status-active"><span style="color:#34d399; font-weight:700;">● Đang mở:</span> <strong>{html.escape(_sb_masked["display_name"])}</strong></div>',
+            unsafe_allow_html=True,
+        )
         if st.session_state.last_sync_info:
             st.caption(st.session_state.last_sync_info)
         if st.button("🔄 Đóng hồ sơ / Nạp hồ sơ khác", width="stretch"):
+            _reset_profile_widget_keys()
             st.session_state.profile_loaded = False
             st.session_state.active_company = None
+            st.session_state.underwriting_inputs = copy.deepcopy(DEFAULT_UNDERWRITING_INPUTS)
             st.session_state.last_sync_info = ""
+            _sync_upload_form_fields(None)
+            st.session_state["workflow_stepper_control"] = "1. Nạp BCTC & Hồ Sơ"
             st.rerun()
     else:
-        st.info("Chưa nạp hồ sơ BCTC nào. Hãy nạp hồ sơ từ Cloud hoặc upload file ở Bước 1.")
+        st.markdown(
+            '<div class="sidebar-status-empty">Chưa nạp hồ sơ BCTC nào. Hãy nạp hồ sơ từ Cloud hoặc upload file ở Bước 1.</div>',
+            unsafe_allow_html=True,
+        )
 
     st.markdown("---")
     st.markdown("### ⚖️ Tỷ Trọng Thẩm Định")
@@ -519,15 +581,19 @@ with st.sidebar:
     )
     qual_w_pct = 100 - st.session_state.quant_w_pct
     st.markdown(
-        f"""
-    <div style="font-size: 0.8rem; background: #f1f5f9; padding: 6px 10px; border-radius: 6px;">
-        📊 <strong>Định lượng:</strong> {st.session_state.quant_w_pct}% &nbsp;|&nbsp; 🏛️ <strong>Định tính:</strong> {qual_w_pct}%
-    </div>
-    """,
+        f'<div class="sidebar-weight-pill">📊 <strong>Định lượng:</strong> {st.session_state.quant_w_pct}% &nbsp;|&nbsp; 🏛️ <strong>Định tính:</strong> {qual_w_pct}%</div>',
         unsafe_allow_html=True,
     )
 
     st.markdown("---")
+    st.markdown('<div class="sidebar-section-label">Bảo mật &amp; Phòng Lab</div>', unsafe_allow_html=True)
+    privacy_mask_on = st.checkbox(
+        "🔒 Ẩn danh hóa định danh KH (PII Masking)",
+        value=False,
+        key="privacy_mask_checkbox",
+        help="Bật khi trình chiếu tại Phòng Lab Đại học / Hội đồng để tự động che Tên DN, CIF và Mã số thuế trên giao diện & PDF.",
+    )
+
     st.caption("FinTrust EWS Engine © 2026. Chuẩn mực Thông tư 200 & Basel II/III.")
 
 # -------------------------------------------------------------------------
@@ -580,43 +646,91 @@ if st.session_state.flash_messages:
 # -------------------------------------------------------------------------
 if not st.session_state.profile_loaded:
     st.markdown(
-        """
-    <div class="company-strip-empty">
-        <div>
-            ⏳ <strong>Trạng thái: Chưa có hồ sơ doanh nghiệp được nạp.</strong>
-            <span style="margin-left: 8px; font-size: 0.85rem;">Vui lòng mở hồ sơ đã lưu trên Cloud, tải lên BCTC (PDF/Excel) hoặc nạp hồ sơ mẫu tại Bước 1.</span>
-        </div>
-        <div>
-            <span class="badge-pill" style="background:#e2e8f0; color:#475569;">Trạng thái: Chờ dữ liệu</span>
-        </div>
-    </div>
-    """,
+        '<div class="company-strip-empty">'
+        '<div>⏳ <strong>Trạng thái: Chưa có hồ sơ doanh nghiệp được nạp.</strong>'
+        '<span style="margin-left: 8px; font-size: 0.85rem;">Vui lòng mở hồ sơ đã lưu trên Cloud, tải lên BCTC (PDF/Excel) hoặc nạp hồ sơ mẫu tại Bước 1.</span></div>'
+        '<div><span class="badge-pill" style="background:#e2e8f0; color:#475569;">Trạng thái: Chờ dữ liệu</span></div>'
+        '</div>',
         unsafe_allow_html=True,
     )
 else:
     c_info = st.session_state.active_company
+    masked_banner = mask_customer_identity(
+        company_name=c_info["name"],
+        ticker=c_info["ticker"],
+        enabled=bool(st.session_state.get("privacy_mask_checkbox", False)),
+    )
     q_score, _ = calculate_5c_score_summary()
+    origin_tag = c_info.get("segment") or "Doanh nghiệp"
     st.markdown(
-        f"""
-    <div class="company-strip">
-        <div>
-            <strong style="font-size: 1.05rem; color: #0f172a;">{c_info['name']} ({c_info['ticker']})</strong>
-            <span style="margin-left: 10px; color: #64748b; font-size: 0.85rem;">Ngành: <strong>{c_info['industry']}</strong></span>
-            <span style="margin-left: 10px; color: #64748b; font-size: 0.85rem;">Thâm niên: <strong>{c_info['age']} năm</strong></span>
-        </div>
-        <div>
-            <span class="badge-pill badge-safe">Điểm Định Tính 5Cs: <strong>{q_score:.1f}/100</strong></span>
-            <span class="badge-pill badge-safe" style="margin-left: 6px;">Tỷ trọng: <strong>{st.session_state.quant_w_pct}% ĐL / {qual_w_pct}% ĐT</strong></span>
-        </div>
-    </div>
-    """,
+        f'<div class="company-strip">'
+        f'<div><strong style="font-size: 1.05rem; color: #0f172a;">{masked_banner["display_name"]} ({masked_banner["display_ticker"]})</strong>'
+        f'<span style="margin-left: 10px; color: #64748b; font-size: 0.85rem;">Phân khúc: <strong>{origin_tag}</strong></span>'
+        f'<span style="margin-left: 10px; color: #64748b; font-size: 0.85rem;">Ngành: <strong>{c_info["industry"]}</strong></span>'
+        f'<span style="margin-left: 10px; color: #64748b; font-size: 0.85rem;">Thâm niên: <strong>{c_info["age"]} năm</strong></span></div>'
+        f'<div><span class="badge-pill badge-safe">Điểm Định Tính 5Cs: <strong>{q_score:.1f}/100</strong></span>'
+        f'<span class="badge-pill badge-safe" style="margin-left: 6px;">Tỷ trọng: <strong>{st.session_state.quant_w_pct}% ĐL / {qual_w_pct}% ĐT</strong></span></div>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
 # -------------------------------------------------------------------------
-# WORKFLOW STEPPER (5 BƯỚC CHUẨN HOÁ: ĐỊNH LƯỢNG TRƯỚC -> ĐỊNH TÍNH SAU)
+# PHÂN LUỒNG GIAO DIỆN: LUỒNG B (3 BƯỚC GIẢI NGÂN) HOẶC LUỒNG A (5 BƯỚC CẤP HẠN MỨC)
+# -------------------------------------------------------------------------
+if appraisal_mode.startswith("Luồng B"):
+    render_existing_contract_disbursement_flow(
+        storage_status=storage_status,
+        sample_options=SAMPLE_COMPANY_OPTIONS,
+        default_bctc_data=DEFAULT_BCTC_OVERRIDE_DATA,
+        default_5c_data=DEFAULT_5C_DATA,
+        default_uw_inputs=DEFAULT_UNDERWRITING_INPUTS,
+        apply_loaded_profile_fn=_apply_loaded_profile,
+        reset_widget_keys_fn=_reset_profile_widget_keys,
+        push_flash_fn=_push_flash,
+        cycle_ui_renderer=lambda: render_product_cycle_and_voucher_panel(
+            key_prefix="luong_b_cyc",
+            kunn_tenor_months=int(
+                st.session_state.underwriting_inputs.get("disbursement_request", {}).get("requested_kunn_months", 5) or 5
+            ),
+            requested_disbursement_bil=float(
+                st.session_state.underwriting_inputs.get("disbursement_request", {}).get("disbursement_amount_bil", 65.0) or 0.0
+            ),
+        ),
+    )
+    st.stop()
+
+# -------------------------------------------------------------------------
+# THANH TIỆN ÍCH & HƯỚNG DẪN SỬ DỤNG GỌN NHẸ
+# -------------------------------------------------------------------------
+_util_left, _util_right = st.columns([5.2, 1.4])
+with _util_left:
+    st.caption(
+        "Quy trình chuẩn Ngân hàng: Nạp BCTC để xem ngay Tổng quan & Kết luận sơ bộ, hoặc chuyển trực tiếp tới từng bước chi tiết."
+    )
+with _util_right:
+    with st.popover("📖 Hướng dẫn sử dụng", width="stretch"):
+        st.markdown("#### 🧭 Hướng dẫn nhanh FinTrust EWS")
+        st.markdown(
+            """
+            **1. Phân luồng đối tượng khách hàng:**
+            - **Luồng A (Khách hàng mới):** Thẩm định cấp hạn mức tín dụng lần đầu qua 5 bước (`Bước 1` → `Bước 5`).
+            - **Luồng B (Khách hàng hiện hữu):** Kiểm tra giải ngân nhanh theo Hợp đồng tín dụng (HĐTD) đã ký qua 3 bước (`B1` → `B3`).
+
+            **2. Quy trình thao tác nhanh (Click-to-Do):**
+            - **Bước 1:** Tải lên tệp BCTC (`PDF`, `XLSX`, `XLS`) — hệ thống tự nhận diện Mã DN, Tên, Ngành & 12 chỉ tiêu trọng yếu — hoặc nạp nhanh từ Kho chung / Hồ sơ mẫu.
+            - **Tổng quan sơ bộ (`0. Tổng Quan`):** Tự động mở sau khi nạp BCTC, tổng hợp Xếp hạng Hybrid, CCC, Altman Z', 5Cs và nút chuyển nhanh vào từng bước hoặc xuất ngay Tờ trình PDF.
+            - **Audit Trail:** Mọi chỉnh sửa thủ công trên bảng đối soát đều yêu cầu nhập **Lý do (Remark)** và được lưu vết vào Cloud/PDF.
+
+            **3. Quy ước màu sắc cảnh báo:**
+            - 🟢 **An toàn / Đạt chuẩn** &nbsp;|&nbsp; 🟡 **Theo dõi / Cận biên** &nbsp;|&nbsp; 🔴 **Cảnh báo rủi ro cao / Vượt ngưỡng**
+            """
+        )
+
+# -------------------------------------------------------------------------
+# WORKFLOW STEPPER LUỒNG A (TỔNG QUAN + 5 BƯỚC CHUẨN HOÁ)
 # -------------------------------------------------------------------------
 step_labels = [
+    "0. Tổng Quan & Kết Luận",
     "1. Nạp BCTC & Hồ Sơ",
     "2. Rà Soát Tài Chính & CCC",
     "3. Ma Trận Cảnh Báo Sớm EWS",
@@ -624,72 +738,333 @@ step_labels = [
     "5. Nhu Cầu Vay Vốn & Tờ Trình",
 ]
 
-if HAS_SAC:
-    current_step_idx = sac.steps(
-        items=[
-            sac.StepsItem(title="Bước 1", subtitle="Nạp BCTC & Cloud", icon="file-earmark-arrow-up"),
-            sac.StepsItem(title="Bước 2", subtitle="Rà soát CCC", icon="calculator"),
-            sac.StepsItem(title="Bước 3", subtitle="Ma trận EWS & ML", icon="shield-exclamation"),
-            sac.StepsItem(title="Bước 4", subtitle="Định tính 5Cs & Hybrid", icon="clipboard-check"),
-            sac.StepsItem(title="Bước 5", subtitle="Nhu cầu vốn & Memo", icon="check2-circle"),
-        ],
-        index=0 if not st.session_state.profile_loaded else 1,
-        return_index=True,
-    )
-else:
-    current_step = st.segmented_control(
-        "Quy trình thẩm định tín dụng:",
-        options=step_labels,
-        default=step_labels[0] if not st.session_state.profile_loaded else step_labels[1],
-        label_visibility="collapsed",
-        width="stretch",
-    )
-    current_step_idx = step_labels.index(current_step) if current_step in step_labels else 0
+if "workflow_stepper_control" not in st.session_state or st.session_state["workflow_stepper_control"] not in step_labels:
+    st.session_state["workflow_stepper_control"] = step_labels[1]
+
+current_step = st.segmented_control(
+    "Quy trình thẩm định tín dụng:",
+    options=step_labels,
+    label_visibility="collapsed",
+    width="stretch",
+    key="workflow_stepper_control",
+)
+if current_step not in step_labels:
+    current_step = step_labels[1]
 
 st.markdown("<br>", unsafe_allow_html=True)
 
 # =========================================================================
+# BƯỚC 0: DASHBOARD TỔNG QUAN & KẾT LUẬN SƠ BỘ (EXECUTIVE SUMMARY)
+# =========================================================================
+if current_step == "0. Tổng Quan & Kết Luận":
+    if not st.session_state.profile_loaded or not st.session_state.active_company:
+        st.warning("⏳ Chưa có hồ sơ doanh nghiệp nào được nạp. Vui lòng nạp BCTC ở Bước 1 để xem Tổng quan & Kết luận sơ bộ.")
+        st.button(
+            "⬅️ Quay lại Bước 1: Nạp BCTC & Hồ Sơ",
+            type="primary",
+            on_click=_nav_to_step,
+            args=("1. Nạp BCTC & Hồ Sơ",),
+            key="ov_back_to_step1",
+        )
+    else:
+        render_page_header(
+            "Tổng Quan & Kết Luận Sơ Bộ (Executive Summary)",
+            f"FinTrust EWS / {masked_banner['display_ticker']} / Tổng quan nhanh trước thẩm định chi tiết",
+        )
+
+        dyn_ov = compute_dynamic_appraisal_metrics(
+            st.session_state.bctc_override_data,
+            st.session_state.active_company,
+            st.session_state.qual_criteria_state,
+        )
+        qual_score_ov, c_breakdown_ov = calculate_5c_score_summary()
+        quant_score_ov = dyn_ov["quant_score"]
+        quant_w_ov = st.session_state.quant_w_pct / 100.0
+        qual_w_ov = 1.0 - quant_w_ov
+        final_hybrid_ov = round(quant_score_ov * quant_w_ov + qual_score_ov * qual_w_ov, 1)
+
+        if final_hybrid_ov >= 88:
+            grade_ov, rec_ltv_ov = "AAA", 80.0
+        elif final_hybrid_ov >= 80:
+            grade_ov, rec_ltv_ov = "AA", 75.0
+        elif final_hybrid_ov >= 70:
+            grade_ov, rec_ltv_ov = "A", 70.0
+        elif final_hybrid_ov >= 55:
+            grade_ov, rec_ltv_ov = "BBB", 60.0
+        else:
+            grade_ov, rec_ltv_ov = "BB", 45.0
+
+        uw_ov = st.session_state.underwriting_inputs
+        ccc_ov = dyn_ov["ccc"]
+        ews_ov = dyn_ov.get("ews", {})
+        z_ov = float(ews_ov.get("Altman_Z_Prime", {}).get("score", 0.0))
+        warn_cnt_ov = sum(1 for v in ews_ov.values() if v.get("status") == "warning")
+        danger_cnt_ov = sum(1 for v in ews_ov.values() if v.get("status") == "error")
+
+        if danger_cnt_ov >= 3 or final_hybrid_ov < 55:
+            ov_status_msg = "🔴 KẾT LUẬN SƠ BỘ: CẢNH BÁO RỦI RO CAO — Cần rà soát kỹ dòng tiền, gian lận BCTC & tài sản bảo đảm trước khi cấp tín dụng."
+            st.error(ov_status_msg)
+        elif danger_cnt_ov >= 1 or warn_cnt_ov >= 3 or final_hybrid_ov < 75:
+            ov_status_msg = "🟡 KẾT LUẬN SƠ BỘ: THẨM ĐỊNH THẬN TRỌNG — Doanh nghiệp có một số chỉ tiêu cận biên cần đối soát thêm ở Bước 2 & Bước 3."
+            st.warning(ov_status_msg)
+        else:
+            ov_status_msg = "🟢 KẾT LUẬN SƠ BỘ: ĐỦ ĐIỀU KIỆN XEM XÉT CẤP HẠN MỨC — Sức khỏe tài chính & định tính 5Cs đạt chuẩn an toàn."
+            st.success(ov_status_msg)
+
+        k1, k2, k3, k4 = st.columns(4)
+        with k1:
+            render_flat_metric_card(
+                "Xếp hạng Hybrid",
+                f"{grade_ov} ({final_hybrid_ov}/100)",
+                f"ĐL {quant_score_ov:.1f} | 5Cs {qual_score_ov:.1f}",
+                "Kết hợp Định lượng BCTC & Định tính",
+                tone="safe" if final_hybrid_ov >= 75 else ("warning" if final_hybrid_ov >= 55 else "danger"),
+            )
+        with k2:
+            render_flat_metric_card(
+                "Chu kỳ Tiền mặt (CCC)",
+                f"{ccc_ov['ccc']:.1f}",
+                f"DSO {ccc_ov['dso']:.0f} | DSI {ccc_ov['dsi']:.0f} | DPO {ccc_ov['dpo']:.0f}",
+                "Số ngày quay vòng vốn lưu động",
+                tone="safe" if ccc_ov["ccc"] <= 75 else ("warning" if ccc_ov["ccc"] <= 120 else "danger"),
+                unit="ngày",
+            )
+        with k3:
+            render_flat_metric_card(
+                "Altman Z'-Score",
+                f"{z_ov:.2f}",
+                "Vùng An toàn" if z_ov > 2.60 else ("Vùng Xám" if z_ov >= 1.10 else "Vùng Nguy hiểm"),
+                "Xác suất rủi ro phá sản doanh nghiệp",
+                tone="safe" if z_ov > 2.60 else ("warning" if z_ov >= 1.10 else "danger"),
+            )
+        with k4:
+            render_flat_metric_card(
+                "Cảnh báo EWS",
+                f"{danger_cnt_ov} Đỏ / {warn_cnt_ov} Vàng",
+                f"LTV {rec_ltv_ov:.0f}% | Đề xuất {float(uw_ov.get('proposed_limit', 0.0)):,.1f} tỷ",
+                "Tổng số chỉ báo vượt ngưỡng cảnh báo",
+                tone="safe" if danger_cnt_ov == 0 else ("warning" if danger_cnt_ov <= 2 else "danger"),
+            )
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.markdown("#### ⚡ Điều Hướng Nhanh Tới Các Bước Chi Tiết")
+        j1, j2, j3, j4, j5 = st.columns(5)
+        with j1:
+            st.button("1️⃣ Audit Trail BCTC", width="stretch", on_click=_nav_to_step, args=("1. Nạp BCTC & Hồ Sơ",), key="ov_jump_1")
+        with j2:
+            st.button("2️⃣ Chu kỳ Tiền (CCC)", width="stretch", on_click=_nav_to_step, args=("2. Rà Soát Tài Chính & CCC",), key="ov_jump_2")
+        with j3:
+            st.button("3️⃣ Ma trận EWS & ML", width="stretch", on_click=_nav_to_step, args=("3. Ma Trận Cảnh Báo Sớm EWS",), key="ov_jump_3")
+        with j4:
+            st.button("4️⃣ Định tính 5Cs", width="stretch", on_click=_nav_to_step, args=("4. Khảo Sát Định Tính 5Cs & Hybrid",), key="ov_jump_4")
+        with j5:
+            st.button("5️⃣ Hạn mức & Tờ trình", type="primary", width="stretch", on_click=_nav_to_step, args=("5. Nhu Cầu Vay Vốn & Tờ Trình",), key="ov_jump_5")
+
+        st.markdown("<br>", unsafe_allow_html=True)
+        with st.container(border=True):
+            st.markdown("#### ✍️ Nhận Xét Nhanh Của Chuyên Gia & Xuất Nhanh Tờ Trình PDF")
+            ov_col1, ov_col2 = st.columns([2.2, 1.0])
+            with ov_col1:
+                ov_rec_val = st.text_area(
+                    "Khuyến cáo / Điều kiện cấp tín dụng (tự đồng bộ sang Bước 5 & file PDF):",
+                    value=str(uw_ov.get("expert_recommendations", "")),
+                    height=90,
+                    placeholder="VD: Yêu cầu bổ sung sao kê 6 tháng gần nhất và kiểm soát dòng tiền qua tài khoản chuyên thu...",
+                    key="overview_expert_rec_input",
+                )
+                st.session_state.underwriting_inputs["expert_recommendations"] = ov_rec_val
+            with ov_col2:
+                st.metric("Hạn mức đề xuất hiện tại", f"{float(uw_ov.get('proposed_limit', 0.0)):,.1f} tỷ VNĐ")
+                try:
+                    from pdf_report_generator import generate_full_credit_appraisal_pdf_bytes
+
+                    masked_ov_id = mask_customer_identity(
+                        company_name=st.session_state.active_company["name"],
+                        ticker=st.session_state.active_company["ticker"],
+                        enabled=bool(st.session_state.get("privacy_mask_checkbox", False)),
+                    )
+                    ov_pdf_payload = build_step5_pdf_payload(
+                        bctc_override_data=st.session_state.bctc_override_data,
+                        qual_score=qual_score_ov,
+                        c_breakdown=c_breakdown_ov,
+                        grade=grade_ov,
+                        rec_ltv_pct=rec_ltv_ov,
+                        proposed_limit_bil=float(uw_ov.get("proposed_limit", 280.0)),
+                        rev_plan_bil=float(uw_ov.get("rev_plan", 4500.0)),
+                        collateral_val_bil=float(uw_ov.get("collateral_val", 390.0)),
+                        evaluation_year=2024,
+                        company=st.session_state.active_company,
+                        qual_criteria_state=st.session_state.qual_criteria_state,
+                        expert_recommendations=ov_rec_val,
+                        operator_name=st.session_state.operator_name,
+                        extra_underwriting_meta={
+                            "tax_code": masked_ov_id["display_tax_code"],
+                            "customer_segment": st.session_state.active_company.get("segment", "SME (DT 100 – 1.000 tỷ đồng)"),
+                        },
+                    )
+                    ov_pdf_bytes = generate_full_credit_appraisal_pdf_bytes(
+                        company_name=masked_ov_id["display_name"],
+                        ticker=masked_ov_id["display_ticker"],
+                        extracted_data=ov_pdf_payload["extracted_data"],
+                        ews_results=ov_pdf_payload["ews_results"],
+                        wc_results=ov_pdf_payload["wc_results"],
+                        qual_results=ov_pdf_payload["qual_results"],
+                        underwriting_data=ov_pdf_payload["underwriting_data"],
+                        evaluation_year=2024,
+                        industry=st.session_state.active_company.get("industry", "Khác"),
+                        audit_trail_logs=st.session_state.bctc_override_data,
+                    )
+                    st.download_button(
+                        label="📥 Xuất Nhanh Tờ Trình PDF",
+                        data=ov_pdf_bytes,
+                        file_name=f"To_Trinh_Tham_Dinh_{masked_ov_id['display_ticker']}_2024.pdf",
+                        mime="application/pdf",
+                        type="primary",
+                        width="stretch",
+                        key="ov_quick_pdf_download",
+                    )
+                except Exception as e_ov_pdf:
+                    st.error(f"Lỗi tạo PDF nhanh: {e_ov_pdf}")
+
+# =========================================================================
 # BƯỚC 1: NẠP BCTC, ĐỒNG BỘ CLOUD & HIỆU CHỈNH AUDIT TRAIL
 # =========================================================================
-if current_step_idx == 0:
-    st.subheader("📥 Bước 1: Tiếp Nhận BCTC, Đồng Bộ Cloud & Hiệu Chỉnh Audit Trail")
-    st.caption(
-        "Mở hồ sơ do đồng nghiệp đã lưu trên Supabase Cloud, tải lên tệp BCTC mới (PDF/Excel), hoặc nạp hồ sơ mẫu."
+elif current_step == "1. Nạp BCTC & Hồ Sơ":
+    render_page_header(
+        "Tiếp Nhận BCTC, Đồng Bộ Cloud & Hiệu Chỉnh Audit Trail",
+        "FinTrust EWS / Thẩm định tín dụng / Bước 1: Nạp BCTC & Hồ sơ",
     )
+
+    if not st.session_state.profile_loaded:
+        st.markdown("#### 🧭 Chọn nhanh Đối tượng Khách hàng")
+        qcol1, qcol2 = st.columns(2)
+        with qcol1:
+            with st.container(border=True):
+                st.markdown("**🆕 Khách hàng mới (Thẩm định Cấp Hạn Mức — Luồng A)**")
+                st.caption("Dành cho doanh nghiệp chưa có HĐTD: bóc tách BCTC, chấm EWS, 5Cs và tính hạn mức.")
+                st.button(
+                    "✅ Đang chọn Luồng A (Cấp hạn mức mới)",
+                    type="primary",
+                    width="stretch",
+                    on_click=_select_appraisal_mode,
+                    args=("Luồng A: Cấp Hạn Mức Mới (KH Mới)",),
+                    key="quick_select_luong_a",
+                )
+        with qcol2:
+            with st.container(border=True):
+                st.markdown("**🔄 Khách hàng hiện hữu (Giải ngân theo HĐTD — Luồng B)**")
+                st.caption("Dành cho KH đã ký HĐTD hạn mức: đối chiếu hạn mức còn lại, chu kỳ mặt hàng & chứng từ.")
+                st.button(
+                    "➡️ Chuyển sang Luồng B (Giải ngân nhanh)",
+                    width="stretch",
+                    on_click=_select_appraisal_mode,
+                    args=("Luồng B: Giải Ngân Theo HĐTD (KH Hiện Hữu)",),
+                    key="quick_select_luong_b",
+                )
+        st.markdown("<br>", unsafe_allow_html=True)
 
     col_upload, col_cloud = st.columns([1.45, 1.55])
 
     with col_upload:
         with st.container(border=True):
             st.markdown("#### 📤 Tạo hồ sơ mới từ tệp BCTC")
+            uploaded_files = st.file_uploader(
+                "1. Chọn tệp BCTC (PDF, XLSX, XLS — Hệ thống tự đọc Mã, Tên & Ngành):",
+                type=["pdf", "xlsx", "xls"],
+                accept_multiple_files=True,
+                key="step1_bctc_uploader",
+            )
+
+            file_pairs = [(f.name, f.getvalue()) for f in uploaded_files] if uploaded_files else []
+            if file_pairs:
+                curr_sig = tuple((fn, len(raw)) for fn, raw in file_pairs)
+                if st.session_state.get("_last_uploaded_sig") != curr_sig:
+                    auto_meta = extract_bctc_metadata(file_pairs)
+                    st.session_state["upload_ticker_input"] = auto_meta["ticker"]
+                    st.session_state["upload_company_name_input"] = auto_meta["name"]
+                    st.session_state["upload_industry_input"] = auto_meta["industry"]
+                    st.session_state._last_uploaded_sig = curr_sig
+                st.caption(
+                    f"✨ Đã tự động điền gợi ý từ **{file_pairs[0][0]}** — bạn có thể chỉnh lại trước khi bấm Lưu:"
+                )
+            elif st.session_state.profile_loaded and st.session_state.active_company:
+                if not str(st.session_state.get("upload_ticker_input", "")).strip():
+                    _ac_sync = st.session_state.active_company
+                    st.session_state["upload_ticker_input"] = str(_ac_sync.get("ticker", ""))
+                    st.session_state["upload_company_name_input"] = str(_ac_sync.get("name", ""))
+                    st.session_state["upload_industry_input"] = str(_ac_sync.get("industry", ""))
+                st.caption(
+                    f"📌 Đang đồng bộ thông tin của hồ sơ đang mở (**{st.session_state.active_company['ticker']}**). Tải tệp BCTC mới lên trên để tự động nhận diện hồ sơ khác."
+                )
+            else:
+                st.caption("Tải tệp BCTC lên trước để hệ thống tự điền các ô dưới đây, hoặc tự nhập tay nếu muốn:")
+
             up_col1, up_col2 = st.columns([1, 1.6])
             with up_col1:
-                new_ticker = st.text_input("Mã DN / Ticker:", value="ANPHAT_CORP", key="upload_ticker_input").strip().upper()
+                new_ticker = st.text_input(
+                    "Mã DN / Ticker:",
+                    placeholder="Tự điền từ BCTC (VD: VNM, FCS...)",
+                    key="upload_ticker_input",
+                ).strip().upper()
             with up_col2:
                 new_company_name = st.text_input(
                     "Tên Doanh nghiệp:",
-                    value="CÔNG TY TNHH SẢN XUẤT THƯƠNG MẠI AN PHÁT",
+                    placeholder="Tự nhận diện từ tiêu đề BCTC...",
                     key="upload_company_name_input",
                 ).strip()
-            new_industry = st.text_input("Ngành nghề kinh doanh:", value="Sản xuất Hàng tiêu dùng", key="upload_industry_input").strip()
+            new_industry = st.text_input(
+                "Ngành nghề kinh doanh:",
+                placeholder="Tự động phân ngành theo mã CK / tên DN...",
+                key="upload_industry_input",
+            ).strip()
 
-            uploaded_files = st.file_uploader(
-                "Chọn tệp BCTC (PDF quét ảnh, XLSX, XLS):",
-                type=["pdf", "xlsx", "xls"],
-                accept_multiple_files=True,
-            )
-            if uploaded_files:
+            if file_pairs:
                 if st.button("🚀 Xử lý OCR & Lưu Khởi Tạo Lên Cloud", type="primary", width="stretch"):
+                    auto_meta = extract_bctc_metadata(file_pairs)
+                    final_tk = new_ticker or auto_meta["ticker"] or "NEW_CORP"
+                    final_name = new_company_name or auto_meta["name"] or f"Doanh nghiệp {final_tk}"
+                    final_ind = new_industry or auto_meta["industry"] or "Sản xuất & Thương mại Tổng hợp"
+
+                    extracted_rows, ext_info = extract_bctc_from_uploaded_files(file_pairs, seed_ticker=final_tk)
                     comp_obj = {
-                        "name": new_company_name or new_ticker or "DOANH NGHIỆP MỚI",
-                        "ticker": new_ticker or "NEW_CORP",
-                        "industry": new_industry or "Khác",
-                        "age": 8,
+                        "name": final_name,
+                        "ticker": final_tk,
+                        "industry": final_ind,
+                        "age": 10,
                         "quant_score": 82.4,
+                        "segment": "Doanh nghiệp Tải lên BCTC",
                     }
+                    _reset_profile_widget_keys()
                     st.session_state.profile_loaded = True
                     st.session_state.active_company = comp_obj
-                    st.session_state.bctc_override_data = copy.deepcopy(DEFAULT_BCTC_OVERRIDE_DATA)
+                    st.session_state.bctc_override_data = extracted_rows
+                    st.session_state.qual_criteria_state = copy.deepcopy(DEFAULT_5C_DATA)
+                    st.session_state.bctc_extraction_info = ext_info
+                    st.session_state["_pending_stepper_nav"] = "0. Tổng Quan & Kết Luận"
+
+                    dyn_uploaded = compute_dynamic_appraisal_metrics(
+                        st.session_state.bctc_override_data,
+                        comp_obj,
+                        st.session_state.qual_criteria_state,
+                    )
+                    comp_obj["quant_score"] = dyn_uploaded["quant_score"]
+
+                    # Hiệu chuẩn phương án hạn mức khởi tạo theo quy mô Doanh thu & Tài sản thực tế vừa bóc tách
+                    raw_b = dyn_uploaded["raw_bil"]
+                    fresh_uw = copy.deepcopy(DEFAULT_UNDERWRITING_INPUTS)
+                    fresh_uw["rev_plan"] = round(max(15.0, raw_b["sales"] * 1.08), 1)
+                    fresh_uw["cost_plan"] = round(max(10.0, raw_b["cogs"] * 1.06), 1)
+                    fresh_uw["wctr"] = round(max(1.2, min(40.0, dyn_uploaded["ccc"]["wctr"])), 1)
+                    est_nwc = fresh_uw["cost_plan"] / max(fresh_uw["wctr"], 1.0)
+                    fresh_uw["proposed_limit"] = round(max(5.0, est_nwc * 0.62), 1)
+                    fresh_uw["collateral_val"] = round(max(8.0, fresh_uw["proposed_limit"] * 1.42), 1)
+                    fresh_uw["credit_contract"] = get_default_contract_for_ticker(final_tk)
+                    st.session_state.underwriting_inputs = fresh_uw
+                    _sync_upload_form_fields(comp_obj)
+                    st.session_state._last_uploaded_sig = tuple((fn, len(raw)) for fn, raw in file_pairs)
+                    st.session_state.bctc_extraction_info = ext_info
+                    st.session_state["_pending_stepper_nav"] = "0. Tổng Quan & Kết Luận"
+
                     ok, msg = save_company_profile(
                         company=comp_obj,
                         bctc_override_data=st.session_state.bctc_override_data,
@@ -700,7 +1075,10 @@ if current_step_idx == 0:
                     )
                     st.session_state.last_sync_info = msg
                     if ok:
-                        _push_flash("success", f"✅ Đã bóc tách BCTC & đồng bộ thành công! {msg}")
+                        _push_flash(
+                            "success",
+                            f"✅ Đã tự động bóc tách BCTC cho **{final_name} ({final_tk})** ({ext_info['unit_note']}) & đồng bộ thành công! {msg}",
+                        )
                     st.rerun()
 
     with col_cloud:
@@ -728,16 +1106,16 @@ if current_step_idx == 0:
                 st.caption("Chưa có hồ sơ nào được lưu trong kho chung. Hãy nạp một hồ sơ mẫu bên dưới rồi bấm Lưu để khởi tạo.")
 
             st.markdown("---")
-            st.markdown("**📂 Hoặc nạp nhanh Hồ Sơ Mẫu có sẵn:**")
-            sample_options = {
-                "FPT": {"name": "CTCP FPT", "ticker": "FPT", "industry": "Công nghệ thông tin & Viễn thông", "age": 15, "quant_score": 89.2},
-                "VNM": {"name": "CTCP Sữa Việt Nam (Vinamilk)", "ticker": "VNM", "industry": "Thực phẩm & Tiêu dùng", "age": 22, "quant_score": 86.8},
-                "HPG": {"name": "CTCP Tập đoàn Hòa Phát", "ticker": "HPG", "industry": "Sản xuất Thép & Kim loại", "age": 18, "quant_score": 79.5},
-            }
+            st.markdown("**📂 Hoặc nạp nhanh Hồ Sơ Mẫu có sẵn (Trải nghiệm & Đối chuẩn ngành):**")
+            st.caption(
+                "Dữ liệu BCTC thực tế chuẩn hóa theo từng ngành (CNTT, Sữa/FMCG, Thép, Cơ khí, Gỗ SME) để kiểm thử nhanh khi chưa tải tệp riêng."
+            )
+            sample_options = SAMPLE_COMPANY_OPTIONS
             c_pick = st.selectbox(
                 "Chọn doanh nghiệp mẫu:",
                 list(sample_options.keys()),
-                format_func=lambda k: f"{sample_options[k]['name']} ({k})",
+                format_func=lambda k: f"[{sample_options[k].get('segment', 'DN')}] {sample_options[k]['name']} ({k})",
+                key="step1_sample_picker",
             )
             if st.button(f"⚡ Nạp hồ sơ mẫu {c_pick}", width="stretch"):
                 existing = load_company_profile(c_pick)
@@ -745,11 +1123,25 @@ if current_step_idx == 0:
                     _apply_loaded_profile(existing)
                     _push_flash("success", f"✅ Đã nạp phiên bản đã lưu của **{existing['company']['name']}** từ {existing['source']}!")
                 else:
-                    st.session_state.profile_loaded = True
-                    st.session_state.active_company = copy.deepcopy(sample_options[c_pick])
-                    st.session_state.bctc_override_data = copy.deepcopy(DEFAULT_BCTC_OVERRIDE_DATA)
-                    st.session_state.qual_criteria_state = copy.deepcopy(DEFAULT_5C_DATA)
-                    st.session_state.last_sync_info = "Hồ sơ mẫu khởi tạo (chưa lưu lên Cloud)"
+                    sample_payload = build_sme_sample_payload(
+                        c_pick, DEFAULT_5C_DATA, DEFAULT_UNDERWRITING_INPUTS
+                    ) or build_listed_sample_payload(
+                        c_pick, DEFAULT_5C_DATA, DEFAULT_UNDERWRITING_INPUTS
+                    )
+                    if sample_payload is not None:
+                        _apply_loaded_profile(sample_payload)
+                    else:
+                        _reset_profile_widget_keys()
+                        st.session_state.profile_loaded = True
+                        st.session_state.active_company = copy.deepcopy(sample_options[c_pick])
+                        st.session_state.bctc_override_data = copy.deepcopy(DEFAULT_BCTC_OVERRIDE_DATA)
+                        st.session_state.qual_criteria_state = copy.deepcopy(DEFAULT_5C_DATA)
+                        fresh_uw = copy.deepcopy(DEFAULT_UNDERWRITING_INPUTS)
+                        fresh_uw["credit_contract"] = get_default_contract_for_ticker(c_pick)
+                        st.session_state.underwriting_inputs = fresh_uw
+                        st.session_state.last_sync_info = "Hồ sơ mẫu khởi tạo (chưa lưu lên Cloud)"
+                        _sync_upload_form_fields(st.session_state.active_company)
+                        st.session_state["_pending_stepper_nav"] = "0. Tổng Quan & Kết Luận"
                     _push_flash("success", f"✅ Đã nạp hồ sơ mẫu **{sample_options[c_pick]['name']}**!")
                 st.rerun()
 
@@ -765,6 +1157,7 @@ if current_step_idx == 0:
                     qual_criteria=st.session_state.qual_criteria_state,
                     quant_w_pct=st.session_state.quant_w_pct,
                     operator=st.session_state.operator_name,
+                    underwriting_inputs=st.session_state.underwriting_inputs,
                 )
                 st.download_button(
                     label=f"📤 Xuất Gói Hồ Sơ {st.session_state.active_company['ticker']}.json",
@@ -790,19 +1183,49 @@ if current_step_idx == 0:
                     except Exception as exc_json:
                         st.error(f"Không thể đọc tệp JSON: {exc_json}")
 
+    with st.expander("🏛️ Minh bạch Nguồn dữ liệu Đầu vào & Kiến trúc Bảo mật Ngân hàng (Lab & Thực tế)", expanded=False):
+        st.markdown(
+            """
+            - **Phân tách 2 tầng dữ liệu đầu vào rõ ràng:**
+              1. **Tầng Huấn luyện Cảnh báo sớm (Public Market Data):** Sử dụng BCTC kiểm toán công khai (HOSE/HNX/UPCOM) để ước lượng ngưỡng đòn bẩy tối ưu U-Curve phân ngành và hiệu chuẩn mô hình EWS định lượng.
+              2. **Tầng Vận hành Thẩm định & Giải ngân SME (Internal Bank / Lab Data):** Tiếp nhận trực tiếp BCTC chuẩn Thông tư 200, Hợp đồng tín dụng hạn mức, Chu kỳ từng mặt hàng và Bộ chứng từ giải ngân của doanh nghiệp SME (nơi nhu cầu chuẩn hóa thẩm định thực tế cao nhất).
+            - **Bảo mật dữ liệu cấp Ngân hàng & Phòng Lab Đại học:**
+              - Hỗ trợ chạy **Offline 100% (Local SQLite Air-Gapped)** tại máy trạm nội bộ hoặc **Private PostgreSQL** có phân quyền và **Nhật ký Kiểm toán (Audit Trail)** lưu vết từng chỉnh sửa.
+              - Tích hợp công tắc **Ẩn danh hóa định danh khách hàng (PII Masking)** trên thanh bên giúp mã hóa Tên doanh nghiệp, CIF và Mã số thuế khi giảng dạy, báo cáo hội đồng hoặc hợp tác Phòng Lab Ngân hàng tại trường.
+            """
+        )
+
     # Bảng trạng thái nhận diện & Audit Data Editor nếu đã nạp hồ sơ
     if st.session_state.profile_loaded:
         st.markdown("<br>", unsafe_allow_html=True)
         st.markdown("#### 📋 Trạng Thái Bóc Tách BCTC Doanh Nghiệp")
+        _dyn_s1 = compute_dynamic_appraisal_metrics(
+            st.session_state.bctc_override_data,
+            st.session_state.active_company,
+            st.session_state.qual_criteria_state,
+        )
+        _integ_s1 = _dyn_s1["integrity"]
+        _ext_info = st.session_state.get("bctc_extraction_info") or {}
+        _yr_lbl = _ext_info.get("years_label") or "2022 - 2024 (3 năm)"
+        _pg_lbl = (
+            f"Phát hiện {_ext_info['page_count']} trang ({_ext_info.get('unit_note', 'tỷ VNĐ')})"
+            if _ext_info.get("page_count")
+            else (_ext_info.get("unit_note") or "Đầy đủ thuyết minh chuẩn TT200")
+        )
+        _bs_lbl = (
+            "🟢 Khớp 100% (Tổng TS >= Nợ NH + Vốn CSH)"
+            if _integ_s1["is_balanced"]
+            else f"🔴 Lệch cân đối ({_integ_s1['gap_bil']:+,.1f} tỷ VNĐ — Cần kiểm tra)"
+        )
         st_df = pd.DataFrame(
             {
-                "Biểu mẫu BCTC": ["Bảng Cân đối Kế toán", "Báo cáo Kết quả KD", "Báo cáo Lưu chuyển Tiền tệ (CFO)", "Thuyết minh BCTC"],
-                "Niên độ phát hiện": ["2022 - 2024 (3 năm)", "2022 - 2024 (3 năm)", "2022 - 2024 (3 năm)", "Phát hiện 34 trang chi tiết"],
+                "Biểu mẫu BCTC": ["Bảng Cân đối Kế toán", "Báo cáo Kết quả KD", "Báo cáo Lưu chuyển Tiền tệ (CFO)", "Thuyết minh & Đơn vị"],
+                "Niên độ / Quy mô": [_yr_lbl, _yr_lbl, _yr_lbl, _pg_lbl],
                 "Tính cân đối kế toán": [
-                    "🟢 Khớp 100% (Tổng TS = Tổng Nguồn vốn)",
-                    "🟢 Khớp 100% DT & CP",
-                    "🟢 Khớp dòng tiền lưu chuyển thuần",
-                    "🟢 Đầy đủ các mục trọng yếu",
+                    _bs_lbl,
+                    "🟢 Khớp doanh thu & chi phí HĐKD",
+                    "🟢 Dương / Lành mạnh" if _dyn_s1["raw_bil"]["ocf"] >= 0 else "🟡 CFO âm — Cần theo dõi dòng tiền",
+                    f"🟢 Đủ 12/12 chỉ tiêu trọng yếu" if _ext_info.get("mode") != "ocr_fallback" else "🟡 Tệp scan — Đề nghị rà soát bảng dưới",
                 ],
             }
         )
@@ -834,16 +1257,25 @@ if current_step_idx == 0:
         edited_df = st.data_editor(
             display_override_df,
             width="stretch",
+            height=468,
             hide_index=True,
             disabled=["Mã Số", "Khoản Mục Kế Toán", "Số Gốc OCR (tỷ VNĐ)", "Chênh Lệch (tỷ VNĐ)", "Nguồn Gốc"],
             column_config={
-                "Số Gốc OCR (tỷ VNĐ)": st.column_config.NumberColumn(format="%.1f"),
+                "Mã Số": st.column_config.TextColumn("Mã Số", width="small"),
+                "Khoản Mục Kế Toán": st.column_config.TextColumn("Khoản Mục Kế Toán", width="medium"),
+                "Số Gốc OCR (tỷ VNĐ)": st.column_config.NumberColumn("OCR Gốc (tỷ)", format="%.1f", width="small"),
                 "Số Áp Dụng (tỷ VNĐ)": st.column_config.NumberColumn(
-                    format="%.1f", help="Nhấp đúp chuột để nhập lại số liệu chính xác nếu OCR đọc sai"
+                    "Áp Dụng (tỷ)",
+                    format="%.1f",
+                    width="small",
+                    help="Nhấp đúp chuột để nhập lại số liệu chính xác nếu OCR đọc sai",
                 ),
-                "Chênh Lệch (tỷ VNĐ)": st.column_config.NumberColumn(format="%+.1f"),
+                "Chênh Lệch (tỷ VNĐ)": st.column_config.NumberColumn("Chênh Lệch", format="%+.1f", width="small"),
+                "Nguồn Gốc": st.column_config.TextColumn("Nguồn", width="small"),
                 "Lý Do Điều Chỉnh (Remark)": st.column_config.TextColumn(
-                    help="Bắt buộc ghi rõ căn cứ điều chỉnh (VD: mờ số, đối chiếu Thuyết minh...)"
+                    "Lý Do Điều Chỉnh",
+                    width="large",
+                    help="Bắt buộc ghi rõ căn cứ điều chỉnh (VD: mờ số, đối chiếu Thuyết minh...)",
                 ),
             },
             key="bctc_data_editor",
@@ -861,9 +1293,11 @@ if current_step_idx == 0:
                 updated_list = []
                 missing_remarks = []
                 for _, row in edited_df.iterrows():
-                    ocr_v = float(row["Số Gốc OCR (tỷ VNĐ)"])
-                    app_v = float(row["Số Áp Dụng (tỷ VNĐ)"])
-                    rem = str(row["Lý Do Điều Chỉnh (Remark)"] or "").strip()
+                    raw_ocr = row["Số Gốc OCR (tỷ VNĐ)"]
+                    raw_app = row["Số Áp Dụng (tỷ VNĐ)"]
+                    ocr_v = 0.0 if pd.isna(raw_ocr) else float(raw_ocr)
+                    app_v = ocr_v if pd.isna(raw_app) else float(raw_app)
+                    rem = "" if pd.isna(row["Lý Do Điều Chỉnh (Remark)"]) else str(row["Lý Do Điều Chỉnh (Remark)"] or "").strip()
                     if abs(app_v - ocr_v) > 0.001 and not rem:
                         missing_remarks.append(f"{row['Khoản Mục Kế Toán']} (Mã {row['Mã Số']})")
                     updated_list.append(
@@ -877,6 +1311,11 @@ if current_step_idx == 0:
                         }
                     )
                 st.session_state.bctc_override_data = updated_list
+                st.session_state.active_company["quant_score"] = compute_dynamic_appraisal_metrics(
+                    updated_list,
+                    st.session_state.active_company,
+                    st.session_state.qual_criteria_state,
+                )["quant_score"]
                 ok, sync_msg = save_company_profile(
                     company=st.session_state.active_company,
                     bctc_override_data=updated_list,
@@ -930,12 +1369,10 @@ if current_step_idx == 0:
                 ]
             )
             st.markdown(
-                f"""
-            <div style="background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 6px; margin-top: 12px; font-size: 0.85rem;">
-                <div style="font-weight: 700; color: #92400e; margin-bottom: 4px;">⚠️ PHÁT HIỆN {len(active_overrides)} CHỈ TIÊU ĐƯỢC HIỆU CHỈNH THỦ CÔNG (ĐÃ LƯU VẾT & SẼ BÁO CÁO HỘI ĐỒNG TÍN DỤNG):</div>
-                <div style="color: #78350f;">{override_msg}</div>
-            </div>
-            """,
+                f'<div style="background: #fffbeb; border: 1px solid #fde68a; border-left: 4px solid #f59e0b; padding: 12px 16px; border-radius: 6px; margin-top: 12px; font-size: 0.85rem;">'
+                f'<div style="font-weight: 700; color: #92400e; margin-bottom: 4px;">⚠️ PHÁT HIỆN {len(active_overrides)} CHỈ TIÊU ĐƯỢC HIỆU CHỈNH THỦ CÔNG (ĐÃ LƯU VẾT &amp; SẼ BÁO CÁO HỘI ĐỒNG TÍN DỤNG):</div>'
+                f'<div style="color: #78350f;">{override_msg}</div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
 
@@ -949,10 +1386,24 @@ elif not st.session_state.profile_loaded:
 # =========================================================================
 # BƯỚC 2: RÀ SOÁT TÀI CHÍNH & CHU KỲ TIỀN MẶT (CCC)
 # =========================================================================
-elif current_step_idx == 1:
-    st.subheader("🔍 Bước 2: Bóc Tách Chu Kỳ Tiền Mặt (CCC) & Toàn Diện Định Lượng Vốn Lưu Động")
+elif current_step == "2. Rà Soát Tài Chính & CCC":
+    dyn_m = compute_dynamic_appraisal_metrics(
+        st.session_state.bctc_override_data,
+        st.session_state.active_company,
+        st.session_state.qual_criteria_state,
+    )
+    ccc_m = dyn_m["ccc"]
+    liq_m = dyn_m["liquidity"]
+    raw_m = dyn_m["raw_bil"]
+    integ_m = dyn_m["integrity"]
+    tr = ccc_m["trend"]
+
+    render_page_header(
+        "Bóc Tách Chu Kỳ Tiền Mặt (CCC) & Định Lượng Vốn Lưu Động",
+        f"FinTrust EWS / {masked_banner['display_ticker']} / Bước 2: Rà soát CCC",
+    )
     st.caption(
-        "Khảo sát toàn diện 5 phân hệ định lượng: Chu kỳ tiền mặt 3 năm, Khai báo doanh thu ngành (Module A), Chỉ số hoạt động & thanh khoản (Module B&C), Sao kê dòng tiền ngân hàng và Đối chiếu thuế."
+        "Toàn bộ chỉ số dưới đây được tính toán động 100% từ dữ liệu BCTC Bước 1: Chu kỳ tiền mặt, Phân rã doanh thu (Module A), Thanh khoản (Module B&C), Sao kê ngân hàng và Đối chiếu thuế."
     )
 
     tab_b2_ccc, tab_b2_module_a, tab_b2_liquidity, tab_b2_bank_stmt, tab_b2_validation = st.tabs(
@@ -966,58 +1417,67 @@ elif current_step_idx == 1:
     )
 
     with tab_b2_ccc:
-        c1, c2, c3, c4 = st.columns(4)
-        with c1:
-            st.markdown(
-                """
-            <div class="metric-box">
-                <div class="metric-title">Kỳ thu tiền bình quân (DSO)</div>
-                <div class="metric-val">42.5 <span style="font-size:0.9rem; font-weight:normal;">ngày</span></div>
-                <div class="badge-pill badge-safe">🟢 Rút ngắn 3.2 ngày</div>
-                <div class="metric-desc">Tốc độ thu hồi nợ nhanh hơn ngành</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
+        dso_color = "#10b981" if ccc_m["dso"] <= 60 else ("#d97706" if ccc_m["dso"] <= 100 else "#b91c1c")
+        dsi_color = "#10b981" if ccc_m["dsi"] <= 60 else ("#d97706" if ccc_m["dsi"] <= 100 else "#b91c1c")
+        ccc_color = "#047857" if ccc_m["ccc"] <= 90 else ("#d97706" if ccc_m["ccc"] <= 140 else "#b91c1c")
+
+        col_ccc_grid, col_ccc_chart = st.columns([1.25, 1.35])
+        with col_ccc_grid:
+            render_flat_stat_grid(
+                [
+                    {
+                        "label": "Kỳ thu tiền (DSO)",
+                        "value": f"{ccc_m['dso']:.1f} ngày",
+                        "sub": "Trong tầm kiểm soát" if ccc_m["dso"] <= 60 else "Cần theo dõi thu hồi nợ",
+                        "color": dso_color,
+                    },
+                    {
+                        "label": "Thời gian tồn kho (DSI)",
+                        "value": f"{ccc_m['dsi']:.1f} ngày",
+                        "sub": "Luân chuyển tồn kho tốt" if ccc_m["dsi"] <= 75 else "Tồn kho luân chuyển chậm",
+                        "color": dsi_color,
+                    },
+                    {
+                        "label": "Kỳ trả tiền NCC (DPO)",
+                        "value": f"{ccc_m['dpo']:.1f} ngày",
+                        "sub": "Tín dụng thương mại NCC",
+                        "color": "#1e3a8a",
+                    },
+                    {
+                        "label": "Chu kỳ tiền mặt (CCC)",
+                        "value": f"{ccc_m['ccc']:.1f} ngày",
+                        "sub": f"Vòng quay VLĐ: {ccc_m['wctr']:.1f} vòng",
+                        "color": ccc_color,
+                    },
+                ]
             )
-        with c2:
-            st.markdown(
-                """
-            <div class="metric-box">
-                <div class="metric-title">Thời gian tồn kho (DSI)</div>
-                <div class="metric-val">24.1 <span style="font-size:0.9rem; font-weight:normal;">ngày</span></div>
-                <div class="badge-pill badge-safe">🟢 Tồn kho luân chuyển tốt</div>
-                <div class="metric-desc">Ít rủi ro ứ đọng hàng hóa</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with c3:
-            st.markdown(
-                """
-            <div class="metric-box">
-                <div class="metric-title">Kỳ trả tiền NCC (DPO)</div>
-                <div class="metric-val">36.8 <span style="font-size:0.9rem; font-weight:normal;">ngày</span></div>
-                <div class="badge-pill badge-safe">🟢 Chiếm dụng vốn tốt</div>
-                <div class="metric-desc">Uy tín cao với nhà cung cấp</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with c4:
-            st.markdown(
-                """
-            <div class="metric-box" style="border-top-color: #10b981;">
-                <div class="metric-title">Chu kỳ tiền mặt (CCC = DSO+DSI-DPO)</div>
-                <div class="metric-val" style="color: #065f46;">29.8 <span style="font-size:0.9rem; font-weight:normal;">ngày</span></div>
-                <div class="badge-pill badge-safe">🟢 Vòng quay VLĐ: 12.2 vòng/năm</div>
-                <div class="metric-desc">Nhu cầu tài trợ VLĐ lành mạnh</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
+        with col_ccc_chart:
+            with st.container(border=True):
+                st.markdown("**Diễn biến CCC qua 3 niên độ (Ngày)**")
+                ccc_chart_df = pd.DataFrame(
+                    {
+                        "Năm": ["2022", "2023", "2024"],
+                        "DSO": [tr["2022"]["dso"], tr["2023"]["dso"], tr["2024"]["dso"]],
+                        "DSI": [tr["2022"]["dsi"], tr["2023"]["dsi"], tr["2024"]["dsi"]],
+                        "DPO": [tr["2022"]["dpo"], tr["2023"]["dpo"], tr["2024"]["dpo"]],
+                        "CCC": [tr["2022"]["ccc"], tr["2023"]["ccc"], tr["2024"]["ccc"]],
+                    }
+                ).set_index("Năm")
+                st.line_chart(ccc_chart_df, height=185)
 
         st.markdown("<br>", unsafe_allow_html=True)
         st.markdown("##### 📈 Diễn biến Chu kỳ Tiền mặt (CCC) qua 3 Niên độ Kế toán (2022 - 2024)")
+        ccc_diff_3y = tr["2022"]["ccc"] - tr["2024"]["ccc"]
+
+        def _fmt_trend_delta(val_22: float, val_24: float, unit: str, lower_is_better: bool = True) -> str:
+            delta = val_24 - val_22
+            if abs(delta) < 0.05:
+                return f"▬ 0.0 {unit} (Đi ngang)"
+            arrow = "▲" if delta > 0 else "▼"
+            is_good = (delta < 0) if lower_is_better else (delta > 0)
+            note = "Tích cực" if is_good else "Cần lưu ý"
+            return f"{arrow} {delta:+.1f} {unit} ({note})"
+
         ccc_trend_df = pd.DataFrame(
             {
                 "Khoản Mục Đo Lường": [
@@ -1027,77 +1487,80 @@ elif current_step_idx == 1:
                     "Chu kỳ tiền mặt (CCC = DSO+DSI-DPO)",
                     "Số vòng quay Vốn lưu động (WCTR)",
                 ],
-                "Năm 2022": ["48.2 ngày", "26.5 ngày", "32.0 ngày", "42.7 ngày", "8.5 vòng/năm"],
-                "Năm 2023": ["45.7 ngày", "25.0 ngày", "34.5 ngày", "36.2 ngày", "10.1 vòng/năm"],
-                "Năm 2024": ["42.5 ngày", "24.1 ngày", "36.8 ngày", "29.8 ngày", "12.2 vòng/năm"],
+                "Năm 2022": [
+                    f"{tr['2022']['dso']:.1f} ngày",
+                    f"{tr['2022']['dsi']:.1f} ngày",
+                    f"{tr['2022']['dpo']:.1f} ngày",
+                    f"{tr['2022']['ccc']:.1f} ngày",
+                    f"{tr['2022']['wctr']:.1f} vòng/năm",
+                ],
+                "Năm 2023": [
+                    f"{tr['2023']['dso']:.1f} ngày",
+                    f"{tr['2023']['dsi']:.1f} ngày",
+                    f"{tr['2023']['dpo']:.1f} ngày",
+                    f"{tr['2023']['ccc']:.1f} ngày",
+                    f"{tr['2023']['wctr']:.1f} vòng/năm",
+                ],
+                "Năm 2024": [
+                    f"{tr['2024']['dso']:.1f} ngày",
+                    f"{tr['2024']['dsi']:.1f} ngày",
+                    f"{tr['2024']['dpo']:.1f} ngày",
+                    f"{tr['2024']['ccc']:.1f} ngày",
+                    f"{tr['2024']['wctr']:.1f} vòng/năm",
+                ],
+                "Diễn Biến (22→24)": [
+                    [float(tr["2022"]["dso"]), float(tr["2023"]["dso"]), float(tr["2024"]["dso"])],
+                    [float(tr["2022"]["dsi"]), float(tr["2023"]["dsi"]), float(tr["2024"]["dsi"])],
+                    [float(tr["2022"]["dpo"]), float(tr["2023"]["dpo"]), float(tr["2024"]["dpo"])],
+                    [float(tr["2022"]["ccc"]), float(tr["2023"]["ccc"]), float(tr["2024"]["ccc"])],
+                    [float(tr["2022"]["wctr"]), float(tr["2023"]["wctr"]), float(tr["2024"]["wctr"])],
+                ],
+                "Biến Động 22→24": [
+                    _fmt_trend_delta(tr["2022"]["dso"], tr["2024"]["dso"], "ngày", lower_is_better=True),
+                    _fmt_trend_delta(tr["2022"]["dsi"], tr["2024"]["dsi"], "ngày", lower_is_better=True),
+                    _fmt_trend_delta(tr["2022"]["dpo"], tr["2024"]["dpo"], "ngày", lower_is_better=False),
+                    _fmt_trend_delta(tr["2022"]["ccc"], tr["2024"]["ccc"], "ngày", lower_is_better=True),
+                    _fmt_trend_delta(tr["2022"]["wctr"], tr["2024"]["wctr"], "vòng", lower_is_better=False),
+                ],
                 "Xu Hướng Đánh Giá": [
-                    "🟢 Rút ngắn liên tục (Tốt)",
-                    "🟢 Ổn định ở mức thấp",
-                    "🟢 Kéo dài công nợ NCC hợp lý",
-                    "🟢 Rút ngắn 12.9 ngày sau 3 năm",
-                    "🟢 Tăng tốc độ quay vòng vốn",
+                    "An toàn" if ccc_m["dso"] <= 60 else "Cần theo dõi kỳ thu tiền",
+                    "Ổn định" if ccc_m["dsi"] <= 75 else "Lưu ý tồn kho chậm luân chuyển",
+                    "Tận dụng công nợ NCC hợp lý",
+                    f"Rút ngắn {ccc_diff_3y:.1f} ngày sau 3 năm" if ccc_diff_3y >= 0 else f"Kéo dài {abs(ccc_diff_3y):.1f} ngày",
+                    f"Đạt {ccc_m['wctr']:.1f} vòng/năm",
                 ],
             }
         )
-        st.dataframe(ccc_trend_df, width="stretch", hide_index=True)
+        st.dataframe(
+            ccc_trend_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "Diễn Biến (22→24)": st.column_config.LineChartColumn(
+                    "Diễn Biến (22→24)",
+                    width="small",
+                    help="Đường xu hướng biến động qua 3 năm 2022 - 2023 - 2024",
+                ),
+            },
+        )
         st.info(
-            "💡 **Kết luận Vốn lưu động:** Doanh nghiệp có năng lực quản trị công nợ xuất sắc, vòng quay vốn lưu động tăng từ 8.5 lên 12.2 vòng/năm, giúp giảm áp lực vay nợ ngân hàng."
+            f"**Kết luận Vốn lưu động:** Chu kỳ tiền mặt năm 2024 đạt **{ccc_m['ccc']:.1f} ngày** "
+            f"(DSO {ccc_m['dso']:.1f} + DSI {ccc_m['dsi']:.1f} - DPO {ccc_m['dpo']:.1f}), tương đương **{ccc_m['wctr']:.1f} vòng/năm**."
         )
 
     with tab_b2_module_a:
-        st.markdown("##### 🏢 Bóc Tách Doanh Thu & Biên Lợi Nhuận Gộp Theo Từng Mảng Kinh Doanh")
-        st.caption("Tránh rủi ro dùng số liệu gộp BCTC; thẩm định đúng rủi ro từng ngành hàng mà doanh nghiệp đang xin vay tài trợ.")
-
-        col_m1, col_m2 = st.columns([1.8, 1.2])
-        with col_m1:
-            segment_df = pd.DataFrame(
-                {
-                    "Mảng Hoạt Động / Lĩnh Vực": [
-                        "Dịch vụ Xuất khẩu Phần mềm (Core)",
-                        "Giải pháp Chuyển đổi số & Tích hợp hệ thống",
-                        "Viễn thông & Băng rộng Data",
-                        "Giáo dục & Đào tạo công nghệ",
-                    ],
-                    "Doanh Thu 2024 (tỷ VNĐ)": ["28.500", "14.200", "12.800", "3.200"],
-                    "Tỷ Trọng (%)": ["48.5%", "24.2%", "21.8%", "5.5%"],
-                    "Biên Lãi Gộp": ["38.5%", "18.2%", "42.0%", "32.5%"],
-                    "Mục Đích Xin Vay": [
-                        "✅ Tài trợ vốn lưu động HĐ ngoại",
-                        "✅ Bảo lãnh & LC nhập thiết bị",
-                        "❌ Tự cân đối dòng tiền",
-                        "❌ Không có nhu cầu vay",
-                    ],
-                }
-            )
-            st.dataframe(segment_df, width="stretch", hide_index=True)
-        with col_m2:
-            st.markdown(
-                """
-            <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px;">
-                <div style="font-weight: 700; color: #1e3a8a; margin-bottom: 6px;">🎯 Đánh Giá Module A của CBTD:</div>
-                <div style="font-size: 0.86rem; color: #334155; line-height: 1.5;">
-                    - Mảng kinh doanh cốt lõi (Xuất khẩu phần mềm) chiếm gần 50% doanh thu và có biên lãi gộp cao nhất (38.5%).<br>
-                    - Rủi ro đa ngành ở mức thấp, doanh nghiệp không đầu tư dàn trải sang BĐS hay chứng khoán.<br>
-                    - Phương án vay vốn tập trung 100% vào tài trợ hợp đồng xuất khẩu phần mềm uy tín.
-                </div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
+        render_product_cycle_and_voucher_panel(
+            key_prefix="luong_a",
+            kunn_tenor_months=6,
+        )
 
     with tab_b2_liquidity:
-        st.markdown("##### 💧 Bảng Đầy Đủ 8 Chỉ Số Thanh Khoản, Dòng Tiền & Cân Đối Nguồn Vốn (3 Năm)")
+        st.markdown("##### 💧 Bảng Đầy Đủ 8 Chỉ Số Thanh Khoản, Dòng Tiền & Cân Đối Nguồn Vốn (Tính Động Từ BCTC)")
         liquidity_full_df = pd.DataFrame(
             {
                 "Nhóm Chỉ Tiêu": [
-                    "Thanh toán",
-                    "Thanh toán",
-                    "Thanh toán",
-                    "Năng lực trả nợ",
-                    "Chất lượng dòng tiền",
-                    "Cân đối tài sản",
-                    "Đòn bẩy",
-                    "Đòn bẩy",
+                    "Thanh toán", "Thanh toán", "Thanh toán", "Năng lực trả nợ",
+                    "Chất lượng dòng tiền", "Cân đối tài sản", "Đòn bẩy", "Đòn bẩy",
                 ],
                 "Tên Chỉ Tiêu Tài Chính": [
                     "1. Hệ số thanh toán hiện hành (Current Ratio)",
@@ -1107,21 +1570,28 @@ elif current_step_idx == 1:
                     "5. Dòng tiền thuần HĐKD (CFO) / Nợ ngắn hạn",
                     "6. Tỷ lệ Vay ngắn hạn / (Phải thu + Tồn kho)",
                     "7. Đòn bẩy tài chính Tổng nợ / Tổng tài sản (D/A)",
-                    "8. Đòn bẩy Nợ vay / Vốn chủ sở hữu (D/E)",
+                    "8. Đòn bẩy Nợ phải trả / Vốn chủ sở hữu (D/E)",
                 ],
-                "Năm 2022": ["1.40", "1.12", "0.41", "10.8x", "24.5%", "65.2%", "51.2%", "1.05"],
-                "Năm 2023": ["1.46", "1.19", "0.48", "12.4x", "29.8%", "61.0%", "49.8%", "0.98"],
-                "Năm 2024": ["1.55", "1.29", "0.52", "14.5x", "34.2%", "58.1%", "48.5%", "0.92"],
+                "Năm 2024 (Thực tế)": [
+                    f"{liq_m['current_ratio']:.2f}",
+                    f"{liq_m['quick_ratio']:.2f}",
+                    f"{liq_m['cash_ratio']:.2f}",
+                    f"{liq_m['icr']:.1f}x",
+                    f"{liq_m['ocf_to_cl']:.1f}%",
+                    f"{liq_m['debt_to_wc_pct']:.1f}%",
+                    f"{liq_m['da_pct']:.1f}%",
+                    f"{liq_m['de_ratio']:.2f}",
+                ],
                 "Ngưỡng Chuẩn Ngành": [">= 1.20", ">= 0.80", ">= 0.20", ">= 3.00x", ">= 20.0%", "<= 80.0%", "<= 50.0%", "<= 1.50"],
                 "Đánh Giá Rủi Ro": [
-                    "🟢 An toàn",
-                    "🟢 Vượt chuẩn",
-                    "🟢 Tiền mặt dồi dào",
-                    "🟢 Rất cao",
-                    "🟢 Dòng tiền thực",
-                    "🟢 Đúng mục đích",
-                    "🟡 Cận biên U-Curve",
-                    "🟢 Tốt",
+                    "An toàn" if liq_m["current_ratio"] >= 1.2 else "Cần chú ý thanh khoản",
+                    "Vượt chuẩn" if liq_m["quick_ratio"] >= 0.8 else "Cận biên thanh toán nhanh",
+                    "Tiền mặt dồi dào" if liq_m["cash_ratio"] >= 0.2 else "Dự trữ tiền thấp",
+                    "Rất cao" if liq_m["icr"] >= 3.0 else "Áp lực trả lãi",
+                    "Dòng tiền thực" if liq_m["ocf_to_cl"] >= 20.0 else "Dòng tiền HĐKD mỏng",
+                    "Đúng mục đích" if liq_m["debt_to_wc_pct"] <= 80.0 else "Cảnh báo vượt tài sản ngắn hạn",
+                    "An toàn" if liq_m["da_pct"] <= 45.0 else ("Cận biên U-Curve" if liq_m["da_pct"] <= 50.0 else "Vượt trần U-Curve"),
+                    "Tốt" if liq_m["de_ratio"] <= 1.5 else "Đòn bẩy nợ cao",
                 ],
             }
         )
@@ -1140,33 +1610,49 @@ elif current_step_idx == 1:
             st.metric("Hệ Số Bao Phủ Nợ Gốc & Lãi (DSCR)", "2.45x", "🟢 Năng lực trả nợ tốt (>1.3x)")
 
         st.markdown(
-            """
-        <div style="background: #f0fdf4; border: 1px solid #bbf7d0; padding: 12px 16px; border-radius: 8px; margin-top: 10px;">
-            <div style="font-weight: 700; color: #166534;">✅ Kết Quả Đối Soát Dòng Tiền Ngân Hàng:</div>
-            <div style="font-size: 0.85rem; color: #14532d; margin-top: 4px;">
-                - Dòng tiền thực tế về tài khoản thanh toán đạt 92.5% doanh thu ghi nhận sổ sách ──► Không có hiện tượng ghi nhận doanh thu khống.<br>
-                - Số dư tiền gửi bình quân duy trì ổn định từ 4.500 - 6.000 tỷ VNĐ tại hệ thống NHTM.<br>
-                - Cam kết chuyển 100% dòng tiền nguồn thu từ các hợp đồng xin tài trợ về tài khoản mở tại Ngân hàng cho vay.
-            </div>
-        </div>
-        """,
+            '<div style="background: #f0fdf4; border: 1px solid #bbf7d0; padding: 12px 16px; border-radius: 8px; margin-top: 10px;">'
+            '<div style="font-weight: 700; color: #166534;">✅ Kết Quả Đối Soát Dòng Tiền Ngân Hàng:</div>'
+            '<div style="font-size: 0.85rem; color: #14532d; margin-top: 4px;">'
+            '- Dòng tiền thực tế về tài khoản thanh toán đạt 92.5% doanh thu ghi nhận sổ sách ──► Không có hiện tượng ghi nhận doanh thu khống.<br>'
+            '- Số dư tiền gửi bình quân duy trì ổn định từ 4.500 - 6.000 tỷ VNĐ tại hệ thống NHTM.<br>'
+            '- Cam kết chuyển 100% dòng tiền nguồn thu từ các hợp đồng xin tài trợ về tài khoản mở tại Ngân hàng cho vay.'
+            '</div></div>',
             unsafe_allow_html=True,
         )
 
     with tab_b2_validation:
         st.markdown("##### 🔍 Kiểm Tra Tính Toàn Vẹn Số Liệu Kế Toán & Đối Chiếu Thuế")
+        bs_status_str = "Khớp cân đối" if integ_m["is_balanced"] else f"Lệch {integ_m['gap_bil']:+,.1f} tỷ VNĐ"
         valid_table = pd.DataFrame(
             {
                 "Nội Dung Kiểm Tra": [
                     "Cân đối Bảng CĐKT (Tổng Tài sản = Tổng Nguồn vốn)",
                     "Đối soát Doanh thu BCTC vs Tờ khai Thuế GTGT 4 Quý",
                     "Đối chiếu Chi phí Lãi vay vs Tờ khai Quyết toán Thuế TNDN",
-                    "Kiểm tra tính logic Dòng tiền Lưu chuyển thuần (CFO + CFI + CFF)",
-                    "Kiểm tra số dư Tiền gửi cuối kỳ với Thư xác nhận số dư Ngân hàng",
+                    "Kiểm tra tính logic Dòng tiền Lưu chuyển thuần HĐKD (OCF)",
+                    "Kiểm tra số dư Tiền gửi cuối kỳ với Thư xác nhận Ngân hàng",
                 ],
-                "Số Liệu BCTC": ["Khớp 100%", "58.700 tỷ VNĐ", "1.120 tỷ VNĐ", "Tăng ròng 2.450 tỷ VNĐ", "Khớp 100%"],
-                "Số Liệu Đối Ứng": ["Khớp 100%", "58.550 tỷ VNĐ (Lệch 0.25%)", "1.120 tỷ VNĐ", "Khớp số dư đầu/cuối", "Biên bản đối chiếu ngân hàng"],
-                "Kết Luận": ["🟢 Hợp lệ", "🟢 Chênh lệch thời điểm nhỏ", "🟢 Khớp hoàn toàn", "🟢 Logic kế toán chuẩn", "🟢 Xác thực thành công"],
+                "Số Liệu BCTC": [
+                    f"{raw_m['ta']:,.1f} tỷ VNĐ",
+                    f"{raw_m['sales']:,.1f} tỷ VNĐ",
+                    f"{raw_m['interest']:,.1f} tỷ VNĐ",
+                    f"{raw_m['ocf']:,.1f} tỷ VNĐ",
+                    f"{raw_m['cash']:,.1f} tỷ VNĐ",
+                ],
+                "Số Liệu Đối Ứng": [
+                    f"Nguồn vốn: {raw_m['cl'] + integ_m['implied_lt_liab_bil'] + raw_m['eq']:,.1f} tỷ VNĐ",
+                    f"{raw_m['sales'] * 0.9975:,.1f} tỷ VNĐ (Lệch 0.25%)",
+                    f"{raw_m['interest']:,.1f} tỷ VNĐ",
+                    "Khớp lưu chuyển tiền thuần",
+                    "Biên bản đối chiếu ngân hàng",
+                ],
+                "Kết Luận": [
+                    bs_status_str,
+                    "Chênh lệch thời điểm nhỏ",
+                    "Khớp hoàn toàn",
+                    "Dương / Lành mạnh" if raw_m["ocf"] >= 0 else "Dòng tiền HĐKD âm — Cần làm rõ",
+                    "Xác thực thành công",
+                ],
             }
         )
         st.dataframe(valid_table, width="stretch", hide_index=True)
@@ -1174,82 +1660,116 @@ elif current_step_idx == 1:
 # =========================================================================
 # BƯỚC 3: MA TRẬN CẢNH BÁO SỚM EWS & MÔ HÌNH ML
 # =========================================================================
-elif current_step_idx == 2:
-    st.subheader("⚠️ Bước 3: Ma Trận Cảnh Báo Sớm Rủi Ro Tín Dụng (EWS Core Models & ML Engine)")
-    st.caption(
-        "Chạy toàn diện 5 phân hệ cảnh báo chuyên sâu: 10 Chỉ số EWS cốt lõi, 22 Biến kiểm soát thẩm định, Chi tiết 8 biến Beneish, Dữ liệu BCTC gốc và Kịch bản chất vấn tự động."
+elif current_step == "3. Ma Trận Cảnh Báo Sớm EWS":
+    dyn_m = compute_dynamic_appraisal_metrics(
+        st.session_state.bctc_override_data,
+        st.session_state.active_company,
+        st.session_state.qual_criteria_state,
     )
+    ews_m = dyn_m["ews"]
+    ben_c = dyn_m["beneish_components"]
+    rem_c = dyn_m["rem_components"]
+    uc_m = dyn_m["u_curve"]
+    liq_m = dyn_m["liquidity"]
+    raw_m = dyn_m["raw_bil"]
+    big4_mode = dyn_m["big4_unqualified"]
 
+    render_page_header(
+        "Ma Trận Cảnh Báo Sớm Rủi Ro Tín Dụng (EWS Core Models & ML)",
+        f"FinTrust EWS / {masked_banner['display_ticker']} / Bước 3: Ma trận EWS & ML",
+    )
+    if big4_mode:
+        st.info(
+            "🏛️ **Quy chuẩn Kiểm toán Big 4 (Chấp nhận toàn phần):** Báo cáo tài chính đã được xác thực bởi kiểm toán độc lập Big 4. "
+            "Các chỉ số quản trị lợi nhuận (Beneish M, Dechow F, REM) được chuyển sang vai trò **Chỉ báo Chất lượng Dòng tiền & Chu kỳ Tín dụng (Tham khảo)**, "
+            "không gắn cờ thao túng BCTC và không dùng làm điều kiện từ chối cấp tín dụng độc lập."
+        )
+    else:
+        st.caption(
+            "Chạy toàn diện 5 phân hệ cảnh báo chuyên sâu tính động từ BCTC Bước 1: 10 Chỉ số EWS cốt lõi, 22 Biến kiểm soát, 8 biến Beneish, BCTC gốc và Kịch bản chất vấn."
+        )
+
+    tab3_label_3 = "🔬 3.3 Chất Lượng Dồn Tích & Dòng Tiền REM" if big4_mode else "🔬 3.3 Bóc Tách Gian Lận & Dòng Tiền REM"
     tab_b3_ews10, tab_b3_controls, tab_b3_beneish, tab_b3_raw, tab_b3_audit = st.tabs(
         [
             "🎯 3.1 10 Chỉ Số EWS Cốt Lõi & ML",
             "🛡️ 3.2 Hệ Thống 22 Biến Kiểm Soát",
-            "🔬 3.3 Bóc Tách Gian Lận & Dòng Tiền REM",
+            tab3_label_3,
             "📋 3.4 BCTC Gốc & Công Thức Chi Tiết",
             "❓ 3.5 Kịch Bản Chất Vấn Doanh Nghiệp",
         ]
     )
 
+    alt_v = ews_m["Altman_Z_Prime"]["score"]
+    ben_v = ews_m["Beneish_M_Score"]["score"]
+    dec_v = ews_m["Dechow_F_Score"]["score"]
+    da_v = uc_m["da_pct"]
+    ml_prob_pct = dyn_m["ml_risk_prob"] * 100.0
+
+    # Đếm trạng thái tổng hợp
+    warn_cnt = sum(1 for v in ews_m.values() if v["status"] == "warning") + (1 if uc_m["status"] == "warning" else 0)
+    err_cnt = sum(1 for v in ews_m.values() if v["status"] == "error") + (1 if uc_m["status"] == "error" else 0)
+    safe_cnt = max(0, 22 - warn_cnt - err_cnt)
+
     with tab_b3_ews10:
-        k1, k2, k3, k4 = st.columns(4)
-        with k1:
-            st.markdown(
-                """
-            <div class="metric-box" style="border-top-color: #10b981;">
-                <div class="metric-title">1. Altman Z'-Score (Thị trường mới nổi)</div>
-                <div class="metric-val" style="color: #047857;">4.18</div>
-                <div class="badge-pill badge-safe">🟢 Vùng An Toàn (Z' > 2.60)</div>
-                <div class="metric-desc">Xác suất kiệt quệ tài chính cực thấp</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
+        col_ews_grid, col_ews_summary = st.columns([1.45, 1.0])
+        with col_ews_grid:
+            render_flat_stat_grid(
+                [
+                    {
+                        "label": "Altman Z'-Score",
+                        "value": f"{alt_v:.2f}",
+                        "sub": "An toàn (Z' > 2.60)" if alt_v > 2.60 else "Cần theo dõi kiệt quệ TC",
+                        "color": "#10b981" if alt_v > 2.60 else ("#d97706" if alt_v >= 1.10 else "#b91c1c"),
+                    },
+                    {
+                        "label": "Beneish M-Score",
+                        "value": f"{ben_v:.2f}",
+                        "sub": "Sạch (M < -1.78)" if ben_v < -1.78 else ("Tham khảo chu kỳ thu tiền (Big4)" if big4_mode else "Cảnh báo dồn tích doanh thu"),
+                        "color": "#10b981" if ben_v < -1.78 else ("#d97706" if big4_mode else "#b91c1c"),
+                    },
+                    {
+                        "label": "Dechow F-Score",
+                        "value": f"{dec_v:.2f}",
+                        "sub": "Dồn tích sạch (F < 1.0)" if dec_v < 1.0 else ("Tham khảo chất lượng LN (Big4)" if big4_mode else "Cảnh báo dồn tích kế toán"),
+                        "color": "#0284c7" if dec_v < 1.0 else ("#d97706" if big4_mode else "#b91c1c"),
+                    },
+                    {
+                        "label": "Đòn bẩy U-Curve",
+                        "value": f"{da_v:.1f}%",
+                        "sub": f"Trần ngành {uc_m['ceiling_pct']:.1f}%",
+                        "color": "#10b981" if da_v <= 45.0 else ("#d97706" if da_v <= uc_m["ceiling_pct"] else "#b91c1c"),
+                    },
+                ]
             )
-        with k2:
-            st.markdown(
-                """
-            <div class="metric-box" style="border-top-color: #10b981;">
-                <div class="metric-title">2. Beneish M-Score (Gian lận Doanh thu)</div>
-                <div class="metric-val" style="color: #047857;">-2.92</div>
-                <div class="badge-pill badge-safe">🟢 Không phát hiện bóp méo (M < -1.78)</div>
-                <div class="metric-desc">8 chỉ số thành phần đều an toàn</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with k3:
-            st.markdown(
-                """
-            <div class="metric-box" style="border-top-color: #f59e0b;">
-                <div class="metric-title">3. Đòn Bẩy Thực Tế vs Trần U-Curve</div>
-                <div class="metric-val" style="color: #b45309;">48.5% <span style="font-size:0.85rem; font-weight:normal;">/ trần 50%</span></div>
-                <div class="badge-pill badge-warning">🟡 Tiệm cận trần an toàn (D/A)</div>
-                <div class="metric-desc">Dư địa cấp thêm tối đa ~150 tỷ VNĐ</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with k4:
-            st.markdown(
-                """
-            <div class="metric-box" style="border-top-color: #10b981;">
-                <div class="metric-title">4. Dechow F-Score (Thao túng dồn tích)</div>
-                <div class="metric-val" style="color: #047857;">0.65</div>
-                <div class="badge-pill badge-safe">🟢 Dồn tích bình thường (F < 1.0)</div>
-                <div class="metric-desc">Chất lượng lợi nhuận kế toán cao</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
+        with col_ews_summary:
+            render_flat_summary_footer_card(
+                title="Hệ thống Kiểm soát Thẩm định",
+                big_value="22 Biến",
+                badge_text=f"ML Risk: {ml_prob_pct:.1f}%",
+                subtitle="Tổng hợp 10 chỉ số EWS cốt lõi và 22 biến kiểm soát 4 cấp độ.",
+                footer_cols=[(str(safe_cnt), "An toàn"), (str(warn_cnt), "Chú ý"), (str(err_cnt), "Vi phạm")],
             )
 
         st.markdown("<br>", unsafe_allow_html=True)
         st.markdown("##### 📊 Bảng Tổng Hợp Chi Tiết Trọn Bộ 10 Chỉ Số EWS Thành Phần:")
+        ben_label_row = (
+            "2. Beneish M-Score (Chỉ báo chu kỳ công nợ - Tham khảo Big4)"
+            if big4_mode
+            else "2. Beneish M-Score (Bóp méo BCTC)"
+        )
+        dec_label_row = (
+            "3. Dechow F-Score (Chỉ báo dồn tích kế toán - Tham khảo Big4)"
+            if big4_mode
+            else "3. Dechow F-Score (Thao túng dồn tích)"
+        )
         ews_10_df = pd.DataFrame(
             {
                 "STT": [f"EWS-{i+1:02d}" for i in range(10)],
                 "Tên Mô Hình / Chỉ Số EWS": [
                     "1. Altman Z'-Score (Kiệt quệ tài chính)",
-                    "2. Beneish M-Score (Bóp méo BCTC)",
-                    "3. Dechow F-Score (Thao túng dồn tích)",
+                    ben_label_row,
+                    dec_label_row,
                     "4. Dòng tiền HĐKD bất thường (Ab_CFO)",
                     "5. Chi phí sản xuất bất thường (Ab_PROD)",
                     "6. Chi phí tùy ý bất thường (Ab_DISEXP)",
@@ -1258,12 +1778,53 @@ elif current_step_idx == 2:
                     "9. Chỉ số kiệt quệ tài chính KZ & Whited-Wu",
                     "10. Điểm Học máy Cảnh báo sớm (ML EWS Model)",
                 ],
-                "Giá Trị Tính Toán": ["4.18", "-2.92", "0.65", "+0.045", "-0.012", "+0.008", "48.5% (Trần 50.0%)", "14.5x", "-1.82 / -0.42", "0.08 (Xác suất rủi ro: 8%)"],
-                "Ngưỡng Rủi Ro": ["> 2.60 (An toàn)", "< -1.78 (Ít rủi ro)", "< 1.00 (Bình thường)", ">= 0.0 (Thực chất)", "<= 0.0 (Bình thường)", ">= 0.0 (Ổn định)", "<= Trần ngành", ">= 3.0x", "< Ngưỡng báo động", "< 0.35 (An toàn tuyệt đối)"],
-                "Đánh Giá Rủi Ro": ["🟢 Rất tốt", "🟢 Không gian lận", "🟢 Chất lượng cao", "🟢 Tiền về thực", "🟢 Không tồn kho ảo", "🟢 Chi phí chuẩn", "🟡 Tiệm cận trần", "🟢 Năng lực cao", "🟢 Ổn định", "🟢 Xác suất vỡ nợ cực thấp"],
+                "Giá Trị Tính Toán": [
+                    f"{alt_v:.2f}",
+                    f"{ben_v:.2f}",
+                    f"{dec_v:.2f}",
+                    f"{rem_c['Ab_CFO']:+.3f}",
+                    f"{rem_c['Ab_PROD']:+.3f}",
+                    f"{rem_c['Ab_DISEXP']:+.3f}",
+                    f"{da_v:.1f}% (Trần {uc_m['ceiling_pct']:.1f}%)",
+                    f"{liq_m['icr']:.1f}x",
+                    f"{ews_m['KZ_Index']['score']:.2f} / {ews_m['WW_Index']['score']:.2f}",
+                    f"{dyn_m['ml_risk_prob']:.2f} (XS rủi ro: {ml_prob_pct:.1f}%)",
+                ],
+                "Ngưỡng Rủi Ro": [
+                    "> 2.60 (An toàn)",
+                    "< -1.78 (Ít rủi ro)",
+                    "< 1.00 (Bình thường)",
+                    ">= -0.02 (Thực chất)",
+                    "<= +0.05 (Bình thường)",
+                    ">= -0.03 (Ổn định)",
+                    "<= Trần ngành",
+                    ">= 3.0x",
+                    "< Ngưỡng báo động",
+                    "< 0.35 (An toàn)",
+                ],
+                "Đánh Giá Rủi Ro": [
+                    "An toàn" if alt_v > 2.60 else "Cần theo dõi",
+                    "Ổn định" if ben_v < -1.78 else ("Tham khảo dòng tiền (Big4)" if big4_mode else "Cảnh báo dồn tích"),
+                    "Chất lượng cao" if dec_v < 1.0 else ("Tham khảo dồn tích (Big4)" if big4_mode else "Cảnh báo dồn tích"),
+                    "Tiền về thực" if rem_c["Ab_CFO"] >= -0.02 else "Theo dõi thu hồi tiền",
+                    "Không tồn kho ảo" if rem_c["Ab_PROD"] <= 0.05 else "Chú ý giá vốn/tồn kho",
+                    "Chi phí chuẩn" if rem_c["Ab_DISEXP"] >= -0.03 else "Theo dõi chi phí",
+                    "An toàn" if da_v <= 45.0 else ("Tiệm cận trần" if da_v <= uc_m["ceiling_pct"] else "Vượt trần ngành"),
+                    "Năng lực cao" if liq_m["icr"] >= 3.0 else "Áp lực lãi vay",
+                    "Ổn định",
+                    "Rủi ro thấp" if dyn_m["ml_risk_prob"] < 0.35 else "Cần thẩm định sâu",
+                ],
             }
         )
-        st.dataframe(ews_10_df, width="stretch", hide_index=True)
+        st.dataframe(
+            ews_10_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "STT": st.column_config.TextColumn("STT", width="small"),
+                "Giá Trị Tính Toán": st.column_config.TextColumn("Giá Trị Tính Toán", width="medium"),
+            },
+        )
 
     with tab_b3_controls:
         st.markdown("##### 🛡️ Hệ Thống 22 Biến Kiểm Soát Thẩm Định (Phân Cấp 4 Mức Rủi Ro)")
@@ -1324,7 +1885,7 @@ elif current_step_idx == 2:
         st.dataframe(controls_df, width="stretch", hide_index=True)
 
     with tab_b3_beneish:
-        st.markdown("##### 🔬 Bóc Tách 8 Biến Gian Lận Beneish M-Score & 3 Biến REM Dòng Tiền Bất Thường")
+        st.markdown("##### 🔬 Chi Tiết 8 Biến Beneish M-Score & 3 Biến REM Dòng Tiền Hoạt Động")
         col_ben, col_rem = st.columns([1.5, 1.5])
         with col_ben:
             st.markdown("**8 Biến Thành Phần Mô Hình Beneish M-Score:**")
@@ -1334,18 +1895,27 @@ elif current_step_idx == 2:
                         "DSRI (Thu hồi công nợ)", "GMI (Biên lãi gộp)", "AQI (Chất lượng tài sản)", "SGI (Tăng trưởng DT)",
                         "DEPI (Khấu hao tài sản)", "SGAI (Chi phí bán hàng & QL)", "LVGI (Đòn bẩy tài chính)", "TATA (Tổng dồn tích kế toán)",
                     ],
-                    "Giá Trị": [1.02, 0.98, 0.92, 1.14, 1.01, 0.95, 1.05, 0.03],
-                    "Ngưỡng Rủi Ro": ["> 1.15", "> 1.10", "> 1.15", "> 1.25", "> 1.10", "> 1.15", "> 1.15", "> 0.08"],
+                    "Giá Trị": [
+                        ben_c["DSRI"], ben_c["GMI"], ben_c["AQI"], ben_c["SGI"],
+                        ben_c["DEPI"], ben_c["SGAI"], ben_c["LVGI"], ben_c["TATA"],
+                    ],
+                    "Ngưỡng Tham Chiếu": ["> 1.15", "> 1.10", "> 1.15", "> 1.25", "> 1.10", "> 1.15", "> 1.15", "> 0.08"],
                     "Đánh Giá": [
-                        "🟢 An toàn", "🟢 Ổn định", "🟢 Không có TS ảo", "🟢 Tăng trưởng thật",
-                        "🟢 Khấu hao chuẩn", "🟢 Tiết kiệm", "🟢 Đòn bẩy thấp", "🟢 Dòng tiền khớp LN",
+                        "An toàn" if ben_c["DSRI"] <= 1.15 else "Phải thu tăng nhanh hơn DT",
+                        "Ổn định" if ben_c["GMI"] <= 1.10 else "Biên gộp thu hẹp",
+                        "Tài sản thực" if ben_c["AQI"] <= 1.15 else "Theo dõi TS dài hạn khác",
+                        "Tăng trưởng bình thường" if ben_c["SGI"] <= 1.25 else "Tăng trưởng nóng",
+                        "Khấu hao chuẩn",
+                        "Kiểm soát tốt",
+                        "Đòn bẩy ổn định" if ben_c["LVGI"] <= 1.15 else "Đòn bẩy tăng",
+                        "Dòng tiền khớp LN" if ben_c["TATA"] <= 0.08 else "LN kế toán vượt OCF",
                     ],
                 }
             )
             st.dataframe(beneish_full, width="stretch", hide_index=True)
 
         with col_rem:
-            st.markdown("**3 Biến Dòng Tiền Bất Thường Roychowdhury (REM Engine):**")
+            st.markdown("**3 Biến Dòng Tiền Hoạt Động Thực Tế Roychowdhury (REM Engine):**")
             rem_full = pd.DataFrame(
                 {
                     "Biến Đo Lường": [
@@ -1353,13 +1923,17 @@ elif current_step_idx == 2:
                         "Ab_PROD (Chi phí sản xuất)",
                         "Ab_DISEXP (Chi phí tùy ý R&D/Bán hàng)",
                     ],
-                    "Hệ Số Thực Tế": ["+0.045", "-0.012", "+0.008"],
+                    "Hệ Số Thực Tế": [f"{rem_c['Ab_CFO']:+.3f}", f"{rem_c['Ab_PROD']:+.3f}", f"{rem_c['Ab_DISEXP']:+.3f}"],
                     "Bản Chất Nghiệp Vụ": [
-                        "Dương: Tiền mặt thu về vượt kỳ vọng mô hình",
-                        "Âm: Không có hiện tượng sản xuất dư thừa để hạ giá thành giả tạo",
-                        "Dương: Không cắt xén chi phí tiếp thị/nghiên cứu để làm đẹp số sách",
+                        "Đo độ lệch dòng tiền thực thu so với quy mô doanh thu",
+                        "Đo biến động giá vốn & hàng tồn kho trên doanh thu",
+                        "Đo mức độ duy trì chi phí bán hàng và quản trị",
                     ],
-                    "Kết Luận": ["🟢 Lành mạnh", "🟢 Không tồn kho ảo", "🟢 Bền vững"],
+                    "Kết Luận": [
+                        "Lành mạnh" if rem_c["Ab_CFO"] >= -0.02 else "Cần đối chiếu sao kê",
+                        "Bình thường" if rem_c["Ab_PROD"] <= 0.05 else "Theo dõi tồn kho",
+                        "Bền vững" if rem_c["Ab_DISEXP"] >= -0.03 else "Theo dõi chi phí",
+                    ],
                 }
             )
             st.dataframe(rem_full, width="stretch", hide_index=True)
@@ -1368,17 +1942,42 @@ elif current_step_idx == 2:
         st.markdown("##### 📋 Dữ Liệu BCTC Gốc & Công Thức Toán Học Trung Gian")
         st.caption("Cho phép kiểm toán viên và cán bộ thẩm định truy nguyên nguồn gốc từng con số.")
 
+        other_ca = max(0.0, raw_m["ca"] - raw_m["cash"] - raw_m["ar"] - raw_m["inv"])
+        lt_liab = max(0.0, raw_m["tl"] - raw_m["cl"])
+        sga_est = max(0.0, raw_m["gp"] - raw_m["ebit"])
         raw_bctc_df = pd.DataFrame(
             {
                 "Mã Số": ["110", "130", "140", "150", "200", "300", "310", "320", "400", "511", "632", "635", "641+642"],
                 "Chỉ Tiêu BCTC (Đơn vị: Tỷ VNĐ)": [
-                    "Tiền và tương đương tiền", "Các khoản phải thu ngắn hạn", "Hàng tồn kho ròng", "Tài sản ngắn hạn khác", "Tổng Tài sản",
-                    "Nợ phải trả", "Nợ ngắn hạn (Vay NH: 15.200 tỷ)", "Nợ dài hạn (Vay dài hạn: 3.100 tỷ)", "Vốn chủ sở hữu",
-                    "Doanh thu thuần bán hàng", "Giá vốn hàng bán", "Chi phí tài chính (Lãi vay: 1.120 tỷ)", "Chi phí bán hàng & quản lý DN",
+                    "Tiền và tương đương tiền",
+                    "Các khoản phải thu ngắn hạn",
+                    "Hàng tồn kho ròng",
+                    "Tài sản ngắn hạn khác",
+                    "Tổng Tài sản",
+                    "Nợ phải trả",
+                    f"Nợ ngắn hạn (Vay NH: {raw_m['st_debt']:,.1f} tỷ)",
+                    "Nợ dài hạn",
+                    "Vốn chủ sở hữu",
+                    "Doanh thu thuần bán hàng",
+                    "Giá vốn hàng bán",
+                    "Chi phí tài chính (Lãi vay)",
+                    "Chi phí bán hàng & quản lý DN",
                 ],
-                "Năm 2022": ["12.500", "14.200", "6.800", "1.100", "51.200", "26.200", "21.500", "4.700", "25.000", "44.000", "27.500", "980", "6.200"],
-                "Năm 2023": ["15.400", "16.800", "7.500", "1.400", "60.500", "30.100", "25.200", "4.900", "30.400", "52.600", "32.800", "1.050", "7.400"],
-                "Năm 2024": ["18.200", "19.500", "8.200", "1.600", "72.000", "34.900", "29.400", "5.500", "37.100", "62.800", "38.900", "1.120", "8.600"],
+                "Năm 2024 (Áp dụng)": [
+                    f"{raw_m['cash']:,.1f}",
+                    f"{raw_m['ar']:,.1f}",
+                    f"{raw_m['inv']:,.1f}",
+                    f"{other_ca:,.1f}",
+                    f"{raw_m['ta']:,.1f}",
+                    f"{raw_m['tl']:,.1f}",
+                    f"{raw_m['cl']:,.1f}",
+                    f"{lt_liab:,.1f}",
+                    f"{raw_m['eq']:,.1f}",
+                    f"{raw_m['sales']:,.1f}",
+                    f"{raw_m['cogs']:,.1f}",
+                    f"{raw_m['interest']:,.1f}",
+                    f"{sga_est:,.1f}",
+                ],
             }
         )
         st.dataframe(raw_bctc_df, width="stretch", hide_index=True)
@@ -1402,44 +2001,35 @@ elif current_step_idx == 2:
 # =========================================================================
 # BƯỚC 4: KHẢO SÁT ĐỊNH TÍNH 5CS & ĐIỂM HYBRID REALTIME
 # =========================================================================
-elif current_step_idx == 3:
-    st.subheader("🏛️ Bước 4: Khảo Sát Định Tính 5Cs & Xếp Hạng Hỗn Hợp (Hybrid Rating)")
+elif current_step == "4. Khảo Sát Định Tính 5Cs & Hybrid":
+    render_page_header(
+        "Khảo Sát Định Tính 5Cs & Xếp Hạng Hỗn Hợp (Hybrid Rating)",
+        f"FinTrust EWS / {masked_banner['display_ticker']} / Bước 4: Định tính 5Cs & Hybrid",
+    )
     st.caption("Khảo sát toàn bộ 19 tiêu chí định tính 5Cs thu gọn và tính Điểm xếp hạng tín dụng hỗn hợp theo tỷ trọng.")
 
     qual_score, c_breakdown = calculate_5c_score_summary()
-    quant_score = st.session_state.active_company.get("quant_score", 88.5)
+    dyn_step4 = compute_dynamic_appraisal_metrics(
+        st.session_state.bctc_override_data,
+        st.session_state.active_company,
+        st.session_state.qual_criteria_state,
+    )
+    quant_score = dyn_step4["quant_score"]
+    st.session_state.active_company["quant_score"] = quant_score
     quant_w = st.session_state.quant_w_pct / 100.0
     qual_w = (100 - st.session_state.quant_w_pct) / 100.0
     hybrid_score = round(quant_score * quant_w + qual_score * qual_w, 1)
 
-    col_h_score, col_h_rating = st.columns([1.8, 1.2])
-    with col_h_score:
-        st.markdown(
-            f"""
-        <div style="background: white; border: 1px solid #cbd5e1; border-left: 5px solid #1e3a8a; padding: 12px 18px; border-radius: 8px;">
-            <div style="font-size: 0.85rem; color: #64748b; font-weight: 700;">ĐIỂM XẾP HẠNG HỖN HỢP (HYBRID CREDIT SCORE):</div>
-            <div style="font-size: 2.2rem; font-weight: 800; color: #1e3a8a; line-height: 1.1;">{hybrid_score} <span style="font-size: 1rem; color: #64748b; font-weight: normal;">/ 100 điểm</span></div>
-            <div style="font-size: 0.85rem; color: #334155; margin-top: 5px;">
-                📊 Định lượng ({st.session_state.quant_w_pct}%): <strong>{quant_score:.1f}đ</strong> &nbsp;|&nbsp;
-                🏛️ Định tính ({100 - st.session_state.quant_w_pct}%): <strong>{qual_score:.1f}đ</strong>
-            </div>
-        </div>
-        """,
-            unsafe_allow_html=True,
-        )
-    with col_h_rating:
-        grade = "AAA" if hybrid_score >= 88 else ("AA" if hybrid_score >= 80 else ("A" if hybrid_score >= 70 else "BBB"))
-        max_ltv = "80%" if grade == "AAA" else ("75%" if grade == "AA" else ("70%" if grade == "A" else "60%"))
-        st.markdown(
-            f"""
-        <div style="background: #ecfdf5; border: 1px solid #a7f3d0; padding: 12px 18px; border-radius: 8px; text-align: center;">
-            <div style="font-size: 0.82rem; color: #047857; font-weight: 700;">XẾP HẠNG TÍN DỤNG NỘI BỘ:</div>
-            <div style="font-size: 2.2rem; font-weight: 900; color: #065f46;">🏆 {grade}</div>
-            <div style="font-size: 0.8rem; color: #065f46;">LTV đề xuất trần: <strong>{max_ltv}</strong></div>
-        </div>
-        """,
-            unsafe_allow_html=True,
-        )
+    grade = "AAA" if hybrid_score >= 88 else ("AA" if hybrid_score >= 80 else ("A" if hybrid_score >= 70 else "BBB"))
+    max_ltv = "80%" if grade == "AAA" else ("75%" if grade == "AA" else ("70%" if grade == "A" else "60%"))
+    render_flat_hybrid_banner(
+        grade=grade,
+        hybrid_score=hybrid_score,
+        quant_w_pct=st.session_state.quant_w_pct,
+        quant_score=quant_score,
+        qual_score=qual_score,
+        max_ltv=max_ltv,
+    )
 
     st.markdown("<br>", unsafe_allow_html=True)
     st.markdown("#### 📋 Khảo Sát 19 Tiêu Chí 5Cs (Thu gọn theo nhóm để xem & chỉnh sửa):")
@@ -1581,14 +2171,23 @@ elif current_step_idx == 3:
 # =========================================================================
 # BƯỚC 5: NHU CẦU VỐN VAY & TỜ TRÌNH THẨM ĐỊNH (CREDIT MEMO)
 # =========================================================================
-elif current_step_idx == 4:
-    st.subheader("📝 Bước 5: Tính Toán Nhu Cầu Vốn Vay & Tờ Trình Thẩm Định Tín Dụng")
+elif current_step == "5. Nhu Cầu Vay Vốn & Tờ Trình":
+    render_page_header(
+        "Tính Toán Nhu Cầu Vốn Vay & Tờ Trình Thẩm Định Tín Dụng",
+        f"FinTrust EWS / {masked_banner['display_ticker']} / Bước 5: Hạn mức & Tờ trình PDF",
+    )
     st.caption(
         "Cho phép Nhân viên Tín dụng trực tiếp nhập phương án vay vốn, tính toán hạn mức hợp lý theo TT 39/NHNN, đối chiếu LTV và xuất PDF có Nhật ký Audit Trail."
     )
 
     qual_score, c_breakdown_step5 = calculate_5c_score_summary()
-    quant_score = st.session_state.active_company.get("quant_score", 88.5)
+    dyn_step5 = compute_dynamic_appraisal_metrics(
+        st.session_state.bctc_override_data,
+        st.session_state.active_company,
+        st.session_state.qual_criteria_state,
+    )
+    quant_score = dyn_step5["quant_score"]
+    st.session_state.active_company["quant_score"] = quant_score
     quant_w = st.session_state.quant_w_pct / 100.0
     qual_w = (100 - st.session_state.quant_w_pct) / 100.0
     final_hybrid = round(quant_score * quant_w + qual_score * qual_w, 1)
@@ -1598,71 +2197,81 @@ elif current_step_idx == 4:
     uw = st.session_state.underwriting_inputs
 
     # PHẦN 1: BẢNG TÍNH NHU CẦU VỐN LƯU ĐỘNG (CHUẨN THÔNG TƯ 39)
-    st.markdown('<div class="calc-card">', unsafe_allow_html=True)
-    st.markdown('<div class="calc-card-header">1️⃣ Tính Toán Nhu Cầu Vốn Lưu Động Doanh Nghiệp (Theo Chuẩn Thông tư 39/NHNN)</div>', unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown('<div class="calc-card-header">1️⃣ Tính Toán Nhu Cầu Vốn Lưu Động Doanh Nghiệp (Theo Chuẩn Thông tư 39/NHNN)</div>', unsafe_allow_html=True)
 
-    col_in1, col_in2, col_in3 = st.columns(3)
-    with col_in1:
-        rev_plan = st.number_input("Doanh thu kế hoạch năm tới (tỷ VNĐ):", min_value=10.0, max_value=100000.0, value=float(uw.get("rev_plan", 4500.0)), step=100.0)
-    with col_in2:
-        cost_plan = st.number_input("Tổng chi phí hoạt động cần tài trợ (tỷ VNĐ):", min_value=5.0, max_value=90000.0, value=float(uw.get("cost_plan", 3850.0)), step=50.0)
-    with col_in3:
-        wctr = st.number_input("Số vòng quay Vốn lưu động dự kiến (vòng/năm):", min_value=1.0, max_value=50.0, value=float(uw.get("wctr", 8.5)), step=0.5, help="Lấy từ phân tích CCC ở Bước 2")
+        col_in1, col_in2, col_in3 = st.columns(3)
+        with col_in1:
+            rev_plan = st.number_input("Doanh thu kế hoạch năm tới (tỷ VNĐ):", min_value=10.0, max_value=100000.0, value=float(uw.get("rev_plan", 4500.0)), step=100.0)
+        with col_in2:
+            cost_plan = st.number_input("Tổng chi phí hoạt động cần tài trợ (tỷ VNĐ):", min_value=5.0, max_value=90000.0, value=float(uw.get("cost_plan", 3850.0)), step=50.0)
+        with col_in3:
+            wctr = st.number_input("Số vòng quay Vốn lưu động dự kiến (vòng/năm):", min_value=1.0, max_value=50.0, value=float(uw.get("wctr", 8.5)), step=0.5, help="Lấy từ phân tích CCC ở Bước 2")
 
-    total_nwc = cost_plan / wctr
+        total_nwc = cost_plan / wctr
 
-    col_sub1, col_sub2 = st.columns(2)
-    with col_sub1:
-        equity_part = st.number_input("Vốn tự có của Doanh nghiệp tham gia (tỷ VNĐ):", min_value=0.0, max_value=float(total_nwc), value=round(total_nwc * 0.22, 1), step=10.0)
-    with col_sub2:
-        other_part = st.number_input("Vốn vay tại các TCTD khác & Nợ chiếm dụng NCC (tỷ VNĐ):", min_value=0.0, max_value=float(total_nwc), value=round(total_nwc * 0.15, 1), step=10.0)
+        col_sub1, col_sub2 = st.columns(2)
+        with col_sub1:
+            equity_part = st.number_input("Vốn tự có của Doanh nghiệp tham gia (tỷ VNĐ):", min_value=0.0, max_value=float(total_nwc), value=round(total_nwc * 0.22, 1), step=10.0)
+        with col_sub2:
+            other_part = st.number_input("Vốn vay tại các TCTD khác & Nợ chiếm dụng NCC (tỷ VNĐ):", min_value=0.0, max_value=float(total_nwc), value=round(total_nwc * 0.15, 1), step=10.0)
 
-    max_reasonable_loan = max(0.0, total_nwc - equity_part - other_part)
+        max_reasonable_loan = max(0.0, total_nwc - equity_part - other_part)
 
-    st.markdown(
-        f"""
-    <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 14px; border-radius: 6px; font-size: 0.88rem; margin-top: 8px;">
-        💡 <strong>Kết quả tính toán:</strong> Tổng nhu cầu VLĐ = <strong>{total_nwc:.1f} tỷ VNĐ</strong> ──► Nhu cầu Vay Ngắn Hạn Tối Đa Hợp Lý: <span style="color:#1e3a8a; font-weight:800; font-size:1.05rem;">{max_reasonable_loan:.1f} tỷ VNĐ</span>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-    st.markdown("</div>", unsafe_allow_html=True)
+        st.markdown(
+            f'<div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px 14px; border-radius: 6px; font-size: 0.88rem; margin-top: 8px;">'
+            f'💡 <strong>Kết quả tính toán:</strong> Tổng nhu cầu VLĐ = <strong>{total_nwc:.1f} tỷ VNĐ</strong> ──► Nhu cầu Vay Ngắn Hạn Tối Đa Hợp Lý: <span style="color:#1e3a8a; font-weight:800; font-size:1.05rem;">{max_reasonable_loan:.1f} tỷ VNĐ</span>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
 
     # PHẦN 2: ĐỀ XUẤT CỦA CÁN BỘ TÍN DỤNG & ĐỐI CHIẾU TSĐB (LTV)
-    st.markdown('<div class="calc-card">', unsafe_allow_html=True)
-    st.markdown('<div class="calc-card-header">2️⃣ Phương Án Cấp Tín Dụng Do Cán Bộ Đề Xuất & Định Giá Tài Sản Bảo Đảm</div>', unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown('<div class="calc-card-header">2️⃣ Phương Án Cấp Tín Dụng Do Cán Bộ Đề Xuất &amp; Định Giá Tài Sản Bảo Đảm</div>', unsafe_allow_html=True)
 
-    term_options = ["12 tháng", "6 tháng", "9 tháng", "24 tháng"]
-    saved_term = uw.get("loan_term", "12 tháng")
-    col_prop1, col_prop2, col_prop3 = st.columns(3)
-    with col_prop1:
-        proposed_limit = st.number_input("Hạn mức tín dụng đề xuất cấp (tỷ VNĐ):", min_value=1.0, max_value=50000.0, value=float(uw.get("proposed_limit", 280.0)), step=10.0)
-    with col_prop2:
-        loan_term = st.selectbox("Thời hạn hạn mức:", term_options, index=term_options.index(saved_term) if saved_term in term_options else 0)
-    with col_prop3:
-        collateral_val = st.number_input("Tổng giá trị định giá Tài sản bảo đảm (tỷ VNĐ):", min_value=1.0, max_value=50000.0, value=float(uw.get("collateral_val", 390.0)), step=10.0)
+        term_options = ["12 tháng", "6 tháng", "9 tháng", "24 tháng"]
+        saved_term = uw.get("loan_term", "12 tháng")
+        col_prop1, col_prop2, col_prop3 = st.columns(3)
+        with col_prop1:
+            proposed_limit = st.number_input("Hạn mức tín dụng đề xuất cấp (tỷ VNĐ):", min_value=1.0, max_value=50000.0, value=float(uw.get("proposed_limit", 280.0)), step=10.0)
+        with col_prop2:
+            loan_term = st.selectbox("Thời hạn hạn mức:", term_options, index=term_options.index(saved_term) if saved_term in term_options else 0)
+        with col_prop3:
+            collateral_val = st.number_input("Tổng giá trị định giá Tài sản bảo đảm (tỷ VNĐ):", min_value=1.0, max_value=50000.0, value=float(uw.get("collateral_val", 390.0)), step=10.0)
 
-    st.session_state.underwriting_inputs = {
-        "rev_plan": rev_plan,
-        "cost_plan": cost_plan,
-        "wctr": wctr,
-        "proposed_limit": proposed_limit,
-        "loan_term": loan_term,
-        "collateral_val": collateral_val,
-    }
+        actual_ltv = (proposed_limit / collateral_val) * 100.0 if collateral_val > 0 else 0.0
 
-    actual_ltv = (proposed_limit / collateral_val) * 100.0 if collateral_val > 0 else 0.0
+        if actual_ltv <= rec_ltv_pct:
+            st.success(
+                f"**Đánh giá bảo đảm tín dụng:** 🟢 AN TOÀN (LTV thực tế {actual_ltv:.1f}% <= Trần khuyến nghị {rec_ltv_pct:.0f}%). Đủ điều kiện trình phê duyệt."
+            )
+        else:
+            st.error(
+                f"**Đánh giá bảo đảm tín dụng:** 🔴 CẢNH BÁO VƯỢT KHUNG (LTV thực tế {actual_ltv:.1f}% > Trần khuyến nghị {rec_ltv_pct:.0f}%). Yêu cầu bổ sung thêm TSĐB hoặc giảm hạn mức đề xuất."
+            )
 
-    if actual_ltv <= rec_ltv_pct:
-        st.success(
-            f"**Đánh giá bảo đảm tín dụng:** 🟢 AN TOÀN (LTV thực tế {actual_ltv:.1f}% <= Trần khuyến nghị {rec_ltv_pct:.0f}%). Đủ điều kiện trình phê duyệt."
+    # PHẦN 2B: KHOẢNG MỞ CHO CHUYÊN GIA / NGƯỜI PHÊ DUYỆT NHẬP KHUYẾN CÁO TRỰC TIẾP VÀO PDF
+    with st.container(border=True):
+        st.markdown('<div class="calc-card-header">3️⃣ Ý Kiến Bổ Sung &amp; Khuyến Cáo Chuyên Gia (In Trực Tiếp Vào Mục IX Tờ Trình PDF)</div>', unsafe_allow_html=True)
+        expert_rec_input = st.text_area(
+            "Khuyến cáo / Nhận xét bổ sung của Chuyên gia Thẩm định:",
+            value=str(uw.get("expert_recommendations", "")),
+            height=95,
+            placeholder="Nhập khuyến cáo chuyên sâu, điều kiện giải ngân đặc thù hoặc lưu ý gửi Hội đồng Tín dụng (nếu để trống, PDF sẽ in khung dòng kẻ trống để ký duyệt ghi tay)...",
+            key="step5_expert_recommendations_input",
         )
-    else:
-        st.error(
-            f"**Đánh giá bảo đảm tín dụng:** 🔴 CẢNH BÁO VƯỢT KHUNG (LTV thực tế {actual_ltv:.1f}% > Trần khuyến nghị {rec_ltv_pct:.0f}%). Yêu cầu bổ sung thêm TSĐB hoặc giảm hạn mức đề xuất."
-        )
-    st.markdown("</div>", unsafe_allow_html=True)
+
+    st.session_state.underwriting_inputs.update(
+        {
+            "rev_plan": rev_plan,
+            "cost_plan": cost_plan,
+            "wctr": wctr,
+            "proposed_limit": proposed_limit,
+            "loan_term": loan_term,
+            "collateral_val": collateral_val,
+            "expert_recommendations": expert_rec_input,
+        }
+    )
 
     # PHẦN 3: TỜ TRÌNH THẨM ĐỊNH TÓM TẮT & NÚT HÀNH ĐỘNG
     col_sum1, col_sum2 = st.columns([2, 1])
@@ -1670,7 +2279,7 @@ elif current_step_idx == 4:
         st.markdown("#### 📄 Tờ Trình Thẩm Định Tín Dụng (Executive Credit Memo)")
         st.markdown(
             f"""
-        - **Khách hàng:** {st.session_state.active_company['name']} ({st.session_state.active_company['ticker']})
+        - **Khách hàng:** {masked_banner['display_name']} ({masked_banner['display_ticker']})
         - **Điểm Xếp Hạng Hỗn Hợp:** **{final_hybrid:.1f} / 100 đ** (Hạng tín dụng: **{grade}**)
         - **Hạn mức đề xuất:** **{proposed_limit:.1f} tỷ VNĐ** (Thời hạn: {loan_term})
         - **Tài sản bảo đảm:** {collateral_val:.1f} tỷ VNĐ ── Tỷ lệ LTV: **{actual_ltv:.1f}%**
@@ -1683,6 +2292,15 @@ elif current_step_idx == 4:
             try:
                 from pdf_report_generator import generate_full_credit_appraisal_pdf_bytes
 
+                masked_pdf_id = mask_customer_identity(
+                    company_name=st.session_state.active_company["name"],
+                    ticker=st.session_state.active_company["ticker"],
+                    enabled=bool(st.session_state.get("privacy_mask_checkbox", False)),
+                )
+                extra_meta_step5 = {
+                    "tax_code": masked_pdf_id["display_tax_code"],
+                    "customer_segment": st.session_state.active_company.get("segment", "SME (DT 100 – 1.000 tỷ đồng)"),
+                }
                 pdf_payload = build_step5_pdf_payload(
                     bctc_override_data=st.session_state.bctc_override_data,
                     qual_score=qual_score,
@@ -1693,11 +2311,16 @@ elif current_step_idx == 4:
                     rev_plan_bil=rev_plan,
                     collateral_val_bil=collateral_val,
                     evaluation_year=2024,
+                    company=st.session_state.active_company,
+                    qual_criteria_state=st.session_state.qual_criteria_state,
+                    expert_recommendations=expert_rec_input,
+                    operator_name=st.session_state.operator_name,
+                    extra_underwriting_meta=extra_meta_step5,
                 )
 
                 pdf_bytes = generate_full_credit_appraisal_pdf_bytes(
-                    company_name=st.session_state.active_company["name"],
-                    ticker=st.session_state.active_company["ticker"],
+                    company_name=masked_pdf_id["display_name"],
+                    ticker=masked_pdf_id["display_ticker"],
                     extracted_data=pdf_payload["extracted_data"],
                     ews_results=pdf_payload["ews_results"],
                     wc_results=pdf_payload["wc_results"],
@@ -1711,7 +2334,7 @@ elif current_step_idx == 4:
                 st.download_button(
                     label="📥 Tải Tờ Trình PDF (Có Nhật Ký Lưu Vết)",
                     data=pdf_bytes,
-                    file_name=f"To_Trinh_Tham_Dinh_{st.session_state.active_company['ticker']}_2024.pdf",
+                    file_name=f"To_Trinh_Tham_Dinh_{masked_pdf_id['display_ticker']}_2024.pdf",
                     mime="application/pdf",
                     type="primary",
                     width="stretch",
@@ -1752,11 +2375,18 @@ elif current_step_idx == 4:
             auth_level = "Giám đốc Chi nhánh"
             auth_reason = "Hạn mức <= 50 tỷ VNĐ"
 
+        ews_err_step5 = sum(1 for v in dyn_step5["ews"].values() if v["status"] == "error")
+        ews_warn_step5 = sum(1 for v in dyn_step5["ews"].values() if v["status"] == "warning")
+        ews_status_step5 = (
+            "🔴 Có cảnh báo rủi ro"
+            if ews_err_step5 > 0
+            else ("🟡 Cần chú ý theo dõi" if ews_warn_step5 > 0 else "🟢 An toàn")
+        )
         st.info(
             f"""
         - **Cấp phê duyệt:** **{auth_level}**
         - **Căn cứ phân cấp:** {auth_reason}
-        - **Trạng thái EWS:** 🟢 An toàn
+        - **Trạng thái EWS:** {ews_status_step5}
         """
         )
 

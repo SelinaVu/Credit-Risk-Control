@@ -40,9 +40,9 @@ def main():
         base_path = os.path.dirname(os.path.abspath(__file__))
         
     app_path = (
-        os.path.join(base_path, "fintrust_app.py")
-        if os.path.exists(os.path.join(base_path, "fintrust_app.py"))
-        else os.path.join(base_path, "..", "fintrust_app.py")
+        os.path.join(base_path, "streamlit_app.py")
+        if os.path.exists(os.path.join(base_path, "streamlit_app.py"))
+        else os.path.join(base_path, "..", "streamlit_app.py")
     )
     
     # Thiết lập biến môi trường chứa thư mục gốc thực tế của file exe để fintrust_app.py lưu database cục bộ

@@ -53,9 +53,9 @@ if not exist "venv\.installed" (
 echo.
 
 rem 4. Khoi chay Streamlit Server
-echo [*] Dang khoi chay Fintrust EWS tren trinh duyet web...
+echo [*] Dang khoi chay FinTrust EWS (ban moi) tren trinh duyet web...
 echo [TIP] De tat phan mem, ban chi can dong cua so cmd nay lai.
 echo.
-streamlit run fintrust_app.py
+streamlit run streamlit_app.py
 
 pause

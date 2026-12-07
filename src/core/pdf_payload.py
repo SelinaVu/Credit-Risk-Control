@@ -4,10 +4,12 @@ pdf_payload.py
 --------------
 Bộ chuyển đổi dữ liệu chuẩn giữa giao diện FinTrust EWS (streamlit_app.py)
 và bộ sinh Tờ trình Thẩm định PDF (pdf_report_generator.py).
-Đảm bảo đồng nhất đơn vị (VNĐ), schema EWS_NAMES_VN và điểm nhóm 5Cs.
+Đảm bảo đồng nhất đơn vị (VNĐ), tính toán động 100% EWS/CCC, ngữ cảnh Big 4 và ý kiến chuyên gia.
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+from src.core.financial_analytics import compute_dynamic_appraisal_metrics
 
 
 def build_step5_pdf_payload(
@@ -20,35 +22,39 @@ def build_step5_pdf_payload(
     rev_plan_bil: float,
     collateral_val_bil: float,
     evaluation_year: int = 2024,
+    company: Optional[Dict[str, Any]] = None,
+    qual_criteria_state: Optional[Dict[str, Any]] = None,
+    expert_recommendations: str = "",
+    operator_name: str = "",
+    extra_underwriting_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Xây dựng bộ tham số đầy đủ, chuẩn hóa đơn vị VNĐ và khớp 100% schema cho
     `pdf_report_generator.generate_full_credit_appraisal_pdf_bytes`.
     """
-    ov_by_code = {
-        str(r.get("Mã Số", "")).strip(): float(r.get("Số Áp Dụng (tỷ VNĐ)", 0.0))
-        for r in (bctc_override_data or [])
-    }
+    dyn = compute_dynamic_appraisal_metrics(
+        bctc_override_data=bctc_override_data,
+        company=company,
+        qual_criteria_state=qual_criteria_state,
+    )
+    rb = dyn["raw_bil"]
 
-    def _vnd(code: str, default_bil: float) -> float:
-        return ov_by_code.get(code, default_bil) * 1e9
+    total_assets = rb["ta"] * 1e9
+    equity = rb["eq"] * 1e9
+    net_sales = rb["sales"] * 1e9
+    cogs = rb["cogs"] * 1e9
+    cash = rb["cash"] * 1e9
+    receivables = rb["ar"] * 1e9
+    inventories = rb["inv"] * 1e9
+    current_liab = rb["cl"] * 1e9
+    st_debt = rb["st_debt"] * 1e9
+    interest_exp = rb["interest"] * 1e9
+    net_income = rb["ni"] * 1e9
+    ocf = rb["ocf"] * 1e9
 
-    total_assets = _vnd("200", 72000.0)
-    equity = _vnd("400", 37100.0)
-    net_sales = _vnd("511", 62800.0)
-    cogs = _vnd("632", 38900.0)
-    cash = _vnd("110", 18200.0)
-    receivables = _vnd("130", 19500.0)
-    inventories = _vnd("140", 8200.0)
-    current_liab = _vnd("310", 29400.0)
-    st_debt = _vnd("311", 15200.0)
-    interest_exp = _vnd("635", 1120.0)
-    net_income = _vnd("60", 6100.0)
-    ocf = _vnd("OCF", 10500.0)
-
-    current_assets = max(cash + receivables + inventories, 45000.0 * 1e9 if not ov_by_code else 0.0)
-    total_liabilities = max(total_assets - equity, current_liab)
-    gross_profit = net_sales - cogs
+    current_assets = rb["ca"] * 1e9
+    total_liabilities = rb["tl"] * 1e9
+    gross_profit = rb["gp"] * 1e9
 
     extracted_data = {
         evaluation_year: {
@@ -64,6 +70,7 @@ def build_step5_pdf_payload(
             "Accounts_Receivable": receivables,
             "Current_Receivables": receivables,
             "Inventories": inventories,
+            "Payables": rb["ap"] * 1e9,
             "Short_Term_Debt": st_debt,
             "Short_Term_Borrowings": st_debt,
             "Interest_Expense": interest_exp,
@@ -74,36 +81,26 @@ def build_step5_pdf_payload(
         }
     }
 
-    # Chuẩn schema EWS_NAMES_VN mà pdf_report_generator.py đọc để render Mục V & sinh Covenants
-    ews_results = {
-        evaluation_year: {
-            "Altman_Z_Prime": {"score": 4.18, "status": "normal"},
-            "Beneish_M_Score": {"score": -2.92, "status": "normal"},
-            "Dechow_F_Score": {"score": 0.65, "status": "normal"},
-            "Abnormal_CFO": {"score": 0.045, "status": "normal"},
-            "Abnormal_PROD": {"score": -0.012, "status": "normal"},
-            "Abnormal_DISEXP": {"score": 0.008, "status": "normal"},
-            "KZ_Index": {"score": -1.82, "status": "normal"},
-            "WW_Index": {"score": -0.42, "status": "normal"},
-        }
-    }
+    ews_results = {evaluation_year: dyn["ews"]}
 
+    ccc_info = dyn["ccc"]
     wc_results = {
-        "dso": 42.5,
-        "dsi": 24.1,
-        "dpo": 36.8,
-        "ccc": 29.8,
-        "wctr": 12.2,
-        "recommended_ku_tenor_months": 4,
+        "dso": ccc_info["dso"],
+        "dsi": ccc_info["dsi"],
+        "dpo": ccc_info["dpo"],
+        "ccc": ccc_info["ccc"],
+        "wctr": ccc_info["wctr"],
+        "recommended_ku_tenor_months": max(1, min(12, round(max(30.0, ccc_info["ccc"]) / 30.0))),
     }
 
     qual_results = {
         "total_qual_score": float(qual_score),
         "group_scores": dict(c_breakdown or {}),
         "radar_data": dict(c_breakdown or {}),
+        "big4_unqualified": bool(dyn["big4_unqualified"]),
     }
 
-    underwriting_data = {
+    underwriting_data: Dict[str, Any] = {
         "requested_limit_branch": float(proposed_limit_bil) * 1e9,
         "planned_sales": float(rev_plan_bil) * 1e9,
         "internal_grade": f"Hạng {grade} (Đạt chuẩn)",
@@ -116,7 +113,12 @@ def build_step5_pdf_payload(
             }
         ],
         "audit_trail_logs": list(bctc_override_data or []),
+        "expert_recommendations": str(expert_recommendations or "").strip(),
+        "operator_name": str(operator_name or "").strip(),
+        "big4_unqualified": bool(dyn["big4_unqualified"]),
     }
+    if extra_underwriting_meta:
+        underwriting_data.update(extra_underwriting_meta)
 
     return {
         "extracted_data": extracted_data,
@@ -124,4 +126,5 @@ def build_step5_pdf_payload(
         "wc_results": wc_results,
         "qual_results": qual_results,
         "underwriting_data": underwriting_data,
+        "dynamic_metrics": dyn,
     }

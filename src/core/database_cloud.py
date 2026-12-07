@@ -680,6 +680,7 @@ def export_profile_package_json(
     qual_criteria: Dict[str, Any],
     quant_w_pct: int,
     operator: str,
+    underwriting_inputs: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Đóng gói toàn bộ hồ sơ thẩm định + vết Audit Trail thành chuỗi JSON chuẩn UTF-8."""
     package = {
@@ -690,6 +691,7 @@ def export_profile_package_json(
         "bctc_override_data": bctc_override_data,
         "qual_criteria_state": qual_criteria,
         "quant_w_pct": int(quant_w_pct),
+        "underwriting_inputs": underwriting_inputs or {},
     }
     return json.dumps(package, ensure_ascii=False, indent=2)
 
