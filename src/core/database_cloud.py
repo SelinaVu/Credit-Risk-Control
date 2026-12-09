@@ -579,6 +579,171 @@ def list_team_users() -> List[Dict[str, Any]]:
         return []
 
 
+def _get_app_redirect_url() -> Optional[str]:
+    """Lấy URL ứng dụng để gắn vào link kích hoạt email (ưu tiên st.secrets['auth']['app_url'] hoặc env)."""
+    try:
+        if "auth" in st.secrets:
+            app_url = str(st.secrets["auth"].get("app_url", "")).strip()
+            if app_url and app_url.startswith(("http://", "https://")):
+                return app_url
+    except Exception:
+        pass
+    env_url = os.environ.get("FINTRUST_APP_URL", "").strip()
+    if env_url and env_url.startswith(("http://", "https://")):
+        return env_url
+    return None
+
+
+def _sync_team_user_record(auth_client: Client, email_clean: str, full_name: str, role: str = "member") -> None:
+    """Đảm bảo tài khoản đã xác thực có mặt trong public.team_users để hiển thị và khóa Audit Trail."""
+    try:
+        auth_client.table("team_users").upsert(
+            {
+                "email": email_clean,
+                "full_name": full_name,
+                "role": role,
+                "is_active": True,
+            },
+            on_conflict="email",
+        ).execute()
+    except Exception:
+        pass
+
+
+def register_supabase_user(
+    email: str,
+    password: str,
+    full_name: str,
+    redirect_url: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Đăng ký tài khoản mới bằng Email & Mật khẩu qua Supabase Auth và gửi link kích hoạt về email."""
+    email_clean = str(email or "").strip().lower()
+    name_clean = str(full_name or "").strip()
+
+    if not name_clean or len(name_clean) < 2:
+        return False, "Vui lòng nhập Họ tên Cán bộ Thẩm định (tối thiểu 2 ký tự)."
+    if not email_clean or "@" not in email_clean or "." not in email_clean.split("@")[-1]:
+        return False, "Vui lòng nhập địa chỉ Email hợp lệ."
+    if not password or len(password) < 8:
+        return False, "Mật khẩu phải có ít nhất 8 ký tự."
+
+    auth_client = _create_fresh_auth_client()
+    if auth_client is None:
+        return False, "Hệ thống chưa kết nối được máy chủ xác thực Supabase Cloud."
+
+    try:
+        options: Dict[str, Any] = {"data": {"full_name": name_clean}}
+        resolved_redirect = (redirect_url or "").strip() or _get_app_redirect_url()
+        if resolved_redirect:
+            options["email_redirect_to"] = resolved_redirect
+
+        res = auth_client.auth.sign_up(
+            {
+                "email": email_clean,
+                "password": password,
+                "options": options,
+            }
+        )
+        user = getattr(res, "user", None)
+        session = getattr(res, "session", None)
+        if user is None:
+            return False, "Không thể tạo tài khoản. Vui lòng thử lại."
+
+        # Khi Email Confirmation đang bật, Supabase trả về identities=[] nếu email đã tồn tại và đã xác thực
+        identities = getattr(user, "identities", None)
+        if identities is not None and len(identities) == 0:
+            return (
+                False,
+                f"Email **{email_clean}** đã được đăng ký trước đó. Vui lòng chuyển sang tab **Đăng nhập** hoặc dùng **Quên mật khẩu**.",
+            )
+
+        if session is not None:
+            _sync_team_user_record(auth_client, email_clean, name_clean, role="member")
+            return True, f"✅ Tài khoản **{email_clean}** đã được tạo và kích hoạt! Bạn có thể đăng nhập ngay."
+
+        return (
+            True,
+            f"📧 Đã gửi **link kích hoạt tài khoản** tới **{email_clean}**! Vui lòng mở email (kiểm tra cả mục Spam/Quảng cáo) và bấm vào link kích hoạt trước khi đăng nhập.",
+        )
+    except Exception as exc:
+        err_lower = str(exc).lower()
+        if "already registered" in err_lower or "already exists" in err_lower:
+            return False, f"Email **{email_clean}** đã được đăng ký. Vui lòng đăng nhập hoặc đặt lại mật khẩu."
+        if "rate limit" in err_lower or "too many" in err_lower or "429" in err_lower:
+            return (
+                False,
+                "Hệ thống gửi email đang tạm giới hạn tần suất (gói Supabase Free giới hạn số email/giờ). Vui lòng thử lại sau ít phút.",
+            )
+        return False, f"Không thể đăng ký tài khoản: {exc}"
+
+
+def resend_supabase_activation_email(
+    email: str,
+    redirect_url: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Gửi lại email chứa link kích hoạt tài khoản cho người dùng mới đăng ký."""
+    email_clean = str(email or "").strip().lower()
+    if not email_clean or "@" not in email_clean or "." not in email_clean.split("@")[-1]:
+        return False, "Vui lòng nhập địa chỉ Email hợp lệ."
+
+    auth_client = _create_fresh_auth_client()
+    if auth_client is None:
+        return False, "Hệ thống chưa kết nối được máy chủ xác thực Supabase Cloud."
+
+    try:
+        payload: Dict[str, Any] = {"type": "signup", "email": email_clean}
+        resolved_redirect = (redirect_url or "").strip() or _get_app_redirect_url()
+        if resolved_redirect:
+            payload["options"] = {"email_redirect_to": resolved_redirect}
+        auth_client.auth.resend(payload)
+        return (
+            True,
+            f"📩 Đã gửi lại link kích hoạt tới **{email_clean}**. Vui lòng kiểm tra hộp thư (kể cả Spam).",
+        )
+    except Exception as exc:
+        return False, f"Chưa gửi lại được email kích hoạt: {exc}"
+
+
+def handle_supabase_activation_callback(query_params: Dict[str, Any]) -> Tuple[Optional[bool], str]:
+    """Xử lý tham số callback trên URL khi người dùng bấm vào link kích hoạt từ email."""
+    if not query_params:
+        return None, ""
+
+    err_desc = str(query_params.get("error_description") or query_params.get("error") or "").strip()
+    if err_desc:
+        return False, f"Link kích hoạt không hợp lệ hoặc đã hết hạn ({err_desc}). Bạn có thể bấm **Gửi lại link kích hoạt** bên dưới."
+
+    code = str(query_params.get("code") or "").strip()
+    token_hash = str(query_params.get("token_hash") or "").strip()
+    otp_type = str(query_params.get("type") or "signup").strip()
+
+    if not code and not token_hash:
+        return None, ""
+
+    auth_client = _create_fresh_auth_client()
+    if auth_client is None:
+        return True, "✅ Tài khoản đã được xác thực qua email. Vui lòng đăng nhập bằng Email và Mật khẩu vừa đăng ký."
+
+    try:
+        if token_hash:
+            res = auth_client.auth.verify_otp({"token_hash": token_hash, "type": otp_type})
+        else:
+            res = auth_client.auth.exchange_code_for_session({"auth_code": code})
+
+        user = getattr(res, "user", None)
+        if user is not None:
+            email_clean = str(getattr(user, "email", "") or "").strip().lower()
+            meta = getattr(user, "user_metadata", None) or {}
+            full_name = str(meta.get("full_name") or email_clean.split("@")[0]).strip()
+            if email_clean:
+                _sync_team_user_record(auth_client, email_clean, full_name, role="member")
+    except Exception:
+        # Khi mở link ở trình duyệt/thiết bị khác, Supabase đã xác thực email ở bước /auth/v1/verify trước khi redirect
+        pass
+
+    return True, "✅ Tài khoản của bạn đã được kích hoạt thành công! Vui lòng đăng nhập bằng Email và Mật khẩu vừa đăng ký."
+
+
 def authenticate_supabase_user(email: str, password: str) -> Tuple[bool, Dict[str, Any], str]:
     """Đăng nhập bằng Email & Mật khẩu qua Supabase Auth, đồng thời khóa đúng họ tên & vai trò từ team_users."""
     email_clean = str(email or "").strip().lower()
@@ -600,6 +765,7 @@ def authenticate_supabase_user(email: str, password: str) -> Tuple[bool, Dict[st
         full_name = ""
         role = "member"
         is_active = True
+        found_in_roster = False
         try:
             lookup = (
                 auth_client.table("team_users")
@@ -609,6 +775,7 @@ def authenticate_supabase_user(email: str, password: str) -> Tuple[bool, Dict[st
                 .execute()
             )
             if lookup.data:
+                found_in_roster = True
                 rec = lookup.data[0]
                 full_name = str(rec.get("full_name") or "").strip()
                 role = str(rec.get("role") or "member").strip().lower()
@@ -623,6 +790,9 @@ def authenticate_supabase_user(email: str, password: str) -> Tuple[bool, Dict[st
             meta = getattr(user, "user_metadata", None) or {}
             full_name = str(meta.get("full_name") or email_clean.split("@")[0]).strip()
 
+        if not found_in_roster:
+            _sync_team_user_record(auth_client, email_clean, full_name, role=role)
+
         user_info = {
             "email": email_clean,
             "full_name": full_name,
@@ -631,7 +801,14 @@ def authenticate_supabase_user(email: str, password: str) -> Tuple[bool, Dict[st
             "refresh_token": getattr(session, "refresh_token", "") if session else "",
         }
         return True, user_info, f"Chào mừng **{full_name}** đăng nhập hệ thống FinTrust EWS!"
-    except Exception:
+    except Exception as exc:
+        err_lower = str(exc).lower()
+        if "email not confirmed" in err_lower or "not confirmed" in err_lower:
+            return (
+                False,
+                {},
+                "Tài khoản chưa được kích hoạt. Vui lòng kiểm tra email và bấm vào link kích hoạt trước khi đăng nhập.",
+            )
         return False, {}, "Email hoặc mật khẩu chưa chính xác. Vui lòng kiểm tra lại."
 
 

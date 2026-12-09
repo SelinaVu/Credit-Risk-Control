@@ -37,11 +37,14 @@ from src.core.database_cloud import (
     export_profile_package_json,
     get_storage_status,
     get_team_passcode,
+    handle_supabase_activation_callback,
     is_supabase_auth_active,
     list_saved_companies,
     list_team_users,
     load_company_profile,
     parse_profile_package_json,
+    register_supabase_user,
+    resend_supabase_activation_email,
     save_company_profile,
     send_supabase_password_reset,
 )
@@ -148,36 +151,103 @@ if supabase_auth_mode and st.session_state.auth_user is None:
             """,
             unsafe_allow_html=True,
         )
-        with st.form("supabase_login_form", border=True):
-            email_input = st.text_input(
-                "Email công việc:",
-                value="",
-                placeholder="VD: selinagv.jp@gmail.com",
-            )
-            pw_input = st.text_input(
-                "Mật khẩu cá nhân:",
-                type="password",
-                placeholder="Nhập mật khẩu đã được Quản trị viên cấp",
-            )
-            submitted = st.form_submit_button("🔐 Đăng nhập Hệ Thống", type="primary", width="stretch")
-            if submitted:
-                ok_auth, user_info, auth_msg = authenticate_supabase_user(email_input, pw_input)
-                if ok_auth:
-                    st.session_state.auth_user = user_info
-                    st.session_state.team_authenticated = True
-                    st.session_state.operator_name = user_info["full_name"]
-                    st.rerun()
-                else:
-                    st.error(auth_msg)
+        # Xử lý callback từ link kích hoạt email nếu có (?code=... hoặc ?token_hash=...)
+        qp_dict = {k: st.query_params[k] for k in st.query_params}
+        cb_ok, cb_msg = handle_supabase_activation_callback(qp_dict)
+        if cb_ok is not None:
+            st.session_state.activation_notice = (cb_ok, cb_msg)
+            for qp_key in ("code", "token_hash", "type", "error", "error_description", "error_code"):
+                if qp_key in st.query_params:
+                    del st.query_params[qp_key]
 
-        with st.expander("📧 Quên mật khẩu? Gửi link đặt lại qua Email", expanded=False):
-            reset_email = st.text_input("Nhập Email tài khoản của bạn:", key="reset_pw_email_input")
-            if st.button("Gửi email đặt lại mật khẩu", width="stretch"):
-                ok_r, msg_r = send_supabase_password_reset(reset_email)
-                if ok_r:
-                    st.success(msg_r)
-                else:
-                    st.error(msg_r)
+        activation_notice = st.session_state.pop("activation_notice", None)
+        if activation_notice:
+            notice_ok, notice_msg = activation_notice
+            if notice_ok:
+                st.success(notice_msg)
+            else:
+                st.error(notice_msg)
+
+        tab_login, tab_register = st.tabs(["🔐 Đăng nhập", "📝 Đăng ký tài khoản mới"])
+
+        with tab_login:
+            with st.form("supabase_login_form", border=True):
+                email_input = st.text_input(
+                    "Email công việc:",
+                    value="",
+                    placeholder="VD: selinagv.jp@gmail.com",
+                )
+                pw_input = st.text_input(
+                    "Mật khẩu cá nhân:",
+                    type="password",
+                    placeholder="Nhập mật khẩu tài khoản của bạn",
+                )
+                submitted = st.form_submit_button("🔐 Đăng nhập Hệ Thống", type="primary", width="stretch")
+                if submitted:
+                    ok_auth, user_info, auth_msg = authenticate_supabase_user(email_input, pw_input)
+                    if ok_auth:
+                        st.session_state.auth_user = user_info
+                        st.session_state.team_authenticated = True
+                        st.session_state.operator_name = user_info["full_name"]
+                        st.rerun()
+                    else:
+                        st.error(auth_msg)
+
+            with st.expander("📩 Chưa nhận được email kích hoạt? Gửi lại link", expanded=False):
+                resend_email = st.text_input("Nhập Email đã đăng ký:", key="resend_act_email_input")
+                if st.button("Gửi lại link kích hoạt", width="stretch", key="btn_resend_act"):
+                    ok_rs, msg_rs = resend_supabase_activation_email(resend_email)
+                    if ok_rs:
+                        st.success(msg_rs)
+                    else:
+                        st.error(msg_rs)
+
+            with st.expander("📧 Quên mật khẩu? Gửi link đặt lại qua Email", expanded=False):
+                reset_email = st.text_input("Nhập Email tài khoản của bạn:", key="reset_pw_email_input")
+                if st.button("Gửi email đặt lại mật khẩu", width="stretch"):
+                    ok_r, msg_r = send_supabase_password_reset(reset_email)
+                    if ok_r:
+                        st.success(msg_r)
+                    else:
+                        st.error(msg_r)
+
+        with tab_register:
+            with st.form("supabase_signup_form", border=True):
+                reg_name = st.text_input(
+                    "Họ tên Cán bộ Thẩm định (hiển thị trên Audit Trail & PDF):",
+                    value="",
+                    placeholder="VD: Nguyễn Văn A (VN)",
+                )
+                reg_email = st.text_input(
+                    "Email công việc:",
+                    value="",
+                    placeholder="VD: tenban@congty.com",
+                )
+                reg_pw1 = st.text_input(
+                    "Mật khẩu cá nhân (tối thiểu 8 ký tự):",
+                    type="password",
+                    placeholder="Nhập mật khẩu từ 8 ký tự trở lên",
+                )
+                reg_pw2 = st.text_input(
+                    "Xác nhận mật khẩu:",
+                    type="password",
+                    placeholder="Nhập lại mật khẩu",
+                )
+                reg_submitted = st.form_submit_button(
+                    "📨 Đăng ký & Gửi Link Kích Hoạt",
+                    type="primary",
+                    width="stretch",
+                )
+                if reg_submitted:
+                    if reg_pw1 != reg_pw2:
+                        st.error("Hai ô mật khẩu xác nhận không khớp nhau.")
+                    else:
+                        ok_reg, msg_reg = register_supabase_user(reg_email, reg_pw1, reg_name)
+                        if ok_reg:
+                            st.success(msg_reg)
+                            st.info("Sau khi bấm vào **link kích hoạt** trong email, hãy chuyển sang tab **🔐 Đăng nhập** để vào hệ thống.")
+                        else:
+                            st.error(msg_reg)
     st.stop()
 
 elif (not supabase_auth_mode) and required_passcode and not st.session_state.team_authenticated:

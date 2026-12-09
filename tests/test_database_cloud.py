@@ -180,3 +180,114 @@ def test_supabase_auth_helpers_offline_and_validation(isolated_cloud_db):
 
     ok_rst, msg_rst = db_cloud.send_supabase_password_reset("invalid-email")
     assert ok_rst is False and "hợp lệ" in msg_rst
+
+
+def test_register_and_activation_helpers(isolated_cloud_db, monkeypatch):
+    """Kiểm thử đăng ký bằng email, gửi lại link kích hoạt, callback URL và tự đồng bộ team_users."""
+    db_cloud, _ = isolated_cloud_db
+
+    # 1. Validate đầu vào khi đăng ký
+    ok, msg = db_cloud.register_supabase_user("user@fintrust.vn", "Password123", "A")
+    assert ok is False and "Họ tên" in msg
+
+    ok, msg = db_cloud.register_supabase_user("bad-email", "Password123", "Nguyen Van A")
+    assert ok is False and "Email" in msg
+
+    ok, msg = db_cloud.register_supabase_user("user@fintrust.vn", "short", "Nguyen Van A")
+    assert ok is False and "8" in msg
+
+    # 2. Mock Supabase Auth client cho kịch bản gửi link kích hoạt thành công (session=None)
+    synced_rows = []
+    resent_payloads = []
+    exchanged_codes = []
+
+    class FakeTable:
+        def __init__(self, name):
+            self.name = name
+
+        def upsert(self, data, on_conflict=None):
+            synced_rows.append((self.name, data, on_conflict))
+            return self
+
+        def select(self, *_args):
+            return self
+
+        def ilike(self, *_args):
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def execute(self):
+            return type("Resp", (), {"data": []})()
+
+    class FakeAuth:
+        def sign_up(self, payload):
+            email = payload["email"]
+            if email == "dup@fintrust.vn":
+                user = type("User", (), {"email": email, "identities": []})()
+                return type("Res", (), {"user": user, "session": None})()
+            user = type(
+                "User",
+                (),
+                {"email": email, "identities": [{"id": "1"}], "user_metadata": {"full_name": "Nguyen Van A"}},
+            )()
+            return type("Res", (), {"user": user, "session": None})()
+
+        def resend(self, payload):
+            resent_payloads.append(payload)
+
+        def exchange_code_for_session(self, payload):
+            exchanged_codes.append(payload)
+            user = type(
+                "User",
+                (),
+                {"email": "newbie@fintrust.vn", "user_metadata": {"full_name": "New Member"}},
+            )()
+            return type("Res", (), {"user": user, "session": None})()
+
+        def sign_in_with_password(self, payload):
+            if payload["email"] == "unconfirmed@fintrust.vn":
+                raise RuntimeError("Email not confirmed")
+            user = type(
+                "User",
+                (),
+                {"email": payload["email"], "user_metadata": {"full_name": "Teammate B"}},
+            )()
+            session = type("Session", (), {"access_token": "tok", "refresh_token": "ref"})()
+            return type("Res", (), {"user": user, "session": session})()
+
+    class FakeClient:
+        def __init__(self):
+            self.auth = FakeAuth()
+
+        def table(self, name):
+            return FakeTable(name)
+
+    monkeypatch.setattr(db_cloud, "_create_fresh_auth_client", lambda: FakeClient())
+
+    ok_reg, msg_reg = db_cloud.register_supabase_user("newbie@fintrust.vn", "Password123", "Nguyen Van A")
+    assert ok_reg is True and "link kích hoạt" in msg_reg.lower()
+
+    ok_dup, msg_dup = db_cloud.register_supabase_user("dup@fintrust.vn", "Password123", "Nguyen Van A")
+    assert ok_dup is False and "đã được đăng ký" in msg_dup
+
+    ok_rs, msg_rs = db_cloud.resend_supabase_activation_email("newbie@fintrust.vn")
+    assert ok_rs is True and len(resent_payloads) == 1
+
+    # 3. Callback khi bấm link kích hoạt (?code=...)
+    cb_ok, cb_msg = db_cloud.handle_supabase_activation_callback({"code": "abc-123"})
+    assert cb_ok is True and "kích hoạt thành công" in cb_msg
+    assert exchanged_codes == [{"auth_code": "abc-123"}]
+    assert any(t == "team_users" and d["email"] == "newbie@fintrust.vn" for t, d, _ in synced_rows)
+
+    cb_err_ok, cb_err_msg = db_cloud.handle_supabase_activation_callback({"error_description": "Token expired"})
+    assert cb_err_ok is False and "Token expired" in cb_err_msg
+
+    # 4. Đăng nhập trước khi kích hoạt -> thông báo rõ ràng; đăng nhập lần đầu sau kích hoạt -> tự sync team_users
+    ok_unc, _, msg_unc = db_cloud.authenticate_supabase_user("unconfirmed@fintrust.vn", "Password123")
+    assert ok_unc is False and "chưa được kích hoạt" in msg_unc
+
+    ok_login, user_info, _ = db_cloud.authenticate_supabase_user("teammate@fintrust.vn", "Password123")
+    assert ok_login is True and user_info["full_name"] == "Teammate B"
+    assert any(t == "team_users" and d["email"] == "teammate@fintrust.vn" for t, d, _ in synced_rows)
