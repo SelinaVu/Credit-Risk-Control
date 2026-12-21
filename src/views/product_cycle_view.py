@@ -58,10 +58,19 @@ def render_product_cycle_and_voucher_panel(
 
     with st.container(border=True):
         st.markdown("#### Bóc Tách Chu Kỳ Sản Xuất – Kinh Doanh Theo Từng Mặt Hàng")
-        st.caption("Thêm/sửa từng mặt hàng hoặc đơn hàng xin giải ngân (nhấp đúp vào ô để chỉnh sửa, có thể thêm dòng mới):")
+        st.caption(
+            "Thêm/sửa/xóa từng mặt hàng hoặc đơn hàng xin giải ngân (tick cột **🗑️ Xóa** rồi bấm nút **Xóa dòng đã chọn**, hoặc chọn ô đầu dòng và nhấn phím Delete):"
+        )
 
-        cyc_df_in = pd.DataFrame(uw["product_cycles"])
+        raw_cycles = [
+            c
+            for c in (uw.get("product_cycles") or [])
+            if isinstance(c, dict)
+            and (str(c.get("product_name") or "").strip() or _safe_num(c.get("disbursement_allocated_bil")) > 0)
+        ]
+        cyc_df_in = pd.DataFrame(raw_cycles)
         expected_cyc_cols = [
+            "_delete",
             "product_name",
             "supplier_name",
             "days_raw_material",
@@ -74,30 +83,100 @@ def render_product_cycle_and_voucher_panel(
         ]
         for col in expected_cyc_cols:
             if col not in cyc_df_in.columns:
-                cyc_df_in[col] = "" if "name" in col else 0.0
+                if col == "_delete":
+                    cyc_df_in[col] = False
+                elif "name" in col:
+                    cyc_df_in[col] = ""
+                else:
+                    cyc_df_in[col] = 0.0
+        cyc_df_in["_delete"] = cyc_df_in["_delete"].fillna(False).astype(bool)
         cyc_df_in = cyc_df_in[expected_cyc_cols]
 
+        cyc_editor_key = f"{key_prefix}_product_cycle_editor"
         edited_cyc_df = st.data_editor(
             cyc_df_in,
             width="stretch",
             hide_index=True,
             num_rows="dynamic",
             column_config={
+                "_delete": st.column_config.CheckboxColumn(
+                    "🗑️ Xóa",
+                    width="small",
+                    default=False,
+                    help="Tick chọn dòng cần xóa rồi bấm nút 'Xóa dòng đã chọn' bên dưới",
+                ),
                 "product_name": st.column_config.TextColumn("Mặt hàng / Đơn hàng"),
                 "supplier_name": st.column_config.TextColumn("Nhà cung cấp đầu vào"),
-                "days_raw_material": st.column_config.NumberColumn("NVL (ngày)", min_value=0.0, max_value=365.0, format="%.0f"),
-                "days_wip": st.column_config.NumberColumn("SX / BTP (ngày)", min_value=0.0, max_value=365.0, format="%.0f"),
-                "days_finished_goods": st.column_config.NumberColumn("TP / Kho (ngày)", min_value=0.0, max_value=365.0, format="%.0f"),
-                "days_selling": st.column_config.NumberColumn("Bán hàng (ngày)", min_value=0.0, max_value=365.0, format="%.0f"),
-                "days_collection": st.column_config.NumberColumn("Thu tiền (ngày)", min_value=0.0, max_value=365.0, format="%.0f"),
-                "disbursement_allocated_bil": st.column_config.NumberColumn("Vốn GN (tỷ)", min_value=0.0, max_value=50000.0, format="%.2f"),
-                "repayment_plan_days": st.column_config.NumberColumn("Hạn trả nợ (ngày)", min_value=1.0, max_value=720.0, format="%.0f"),
+                "days_raw_material": st.column_config.NumberColumn("NVL (ngày)", min_value=0.0, max_value=365.0, format="%.0f", default=0.0),
+                "days_wip": st.column_config.NumberColumn("SX / BTP (ngày)", min_value=0.0, max_value=365.0, format="%.0f", default=0.0),
+                "days_finished_goods": st.column_config.NumberColumn("TP / Kho (ngày)", min_value=0.0, max_value=365.0, format="%.0f", default=0.0),
+                "days_selling": st.column_config.NumberColumn("Bán hàng (ngày)", min_value=0.0, max_value=365.0, format="%.0f", default=0.0),
+                "days_collection": st.column_config.NumberColumn("Thu tiền (ngày)", min_value=0.0, max_value=365.0, format="%.0f", default=0.0),
+                "disbursement_allocated_bil": st.column_config.NumberColumn("Vốn GN (tỷ)", min_value=0.0, max_value=50000.0, format="%.2f", default=0.0),
+                "repayment_plan_days": st.column_config.NumberColumn("Hạn trả nợ (ngày)", min_value=1.0, max_value=720.0, format="%.0f", default=90.0),
             },
-            key=f"{key_prefix}_product_cycle_editor",
+            key=cyc_editor_key,
         )
+
+        act_c1, act_c2 = st.columns([1.2, 1.8])
+        with act_c1:
+            if st.button("➕ Thêm dòng mặt hàng", width="stretch", key=f"{key_prefix}_btn_add_cycle_row"):
+                uw.setdefault("product_cycles", []).append(
+                    {
+                        "product_name": f"Mặt hàng mới #{len(uw.get('product_cycles', [])) + 1}",
+                        "supplier_name": "Nhà cung cấp đầu vào",
+                        "days_raw_material": 10.0,
+                        "days_wip": 10.0,
+                        "days_finished_goods": 10.0,
+                        "days_selling": 5.0,
+                        "days_collection": 30.0,
+                        "disbursement_allocated_bil": 5.0,
+                        "repayment_plan_days": 90.0,
+                    }
+                )
+                if cyc_editor_key in st.session_state:
+                    del st.session_state[cyc_editor_key]
+                st.rerun()
+        with act_c2:
+            marked_cnt = int(edited_cyc_df["_delete"].fillna(False).astype(bool).sum()) if "_delete" in edited_cyc_df.columns else 0
+            del_btn_lbl = (
+                f"🗑️ Xóa {marked_cnt} dòng đã chọn"
+                if marked_cnt > 0
+                else "🗑️ Xóa dòng trống / dòng cuối"
+            )
+            if st.button(del_btn_lbl, width="stretch", key=f"{key_prefix}_btn_del_cycle_row"):
+                kept_rows = []
+                for _, r in edited_cyc_df.iterrows():
+                    if bool(r.get("_delete", False)):
+                        continue
+                    p_name = "" if pd.isna(r.get("product_name")) else str(r.get("product_name") or "").strip()
+                    s_name = "" if pd.isna(r.get("supplier_name")) else str(r.get("supplier_name") or "").strip()
+                    if not p_name and _safe_num(r.get("disbursement_allocated_bil")) == 0.0:
+                        continue
+                    kept_rows.append(
+                        {
+                            "product_name": p_name or "Mặt hàng bổ sung",
+                            "supplier_name": s_name,
+                            "days_raw_material": _safe_num(r.get("days_raw_material"), 0.0),
+                            "days_wip": _safe_num(r.get("days_wip"), 0.0),
+                            "days_finished_goods": _safe_num(r.get("days_finished_goods"), 0.0),
+                            "days_selling": _safe_num(r.get("days_selling"), 0.0),
+                            "days_collection": _safe_num(r.get("days_collection"), 0.0),
+                            "disbursement_allocated_bil": _safe_num(r.get("disbursement_allocated_bil"), 0.0),
+                            "repayment_plan_days": _safe_num(r.get("repayment_plan_days"), 90.0),
+                        }
+                    )
+                if marked_cnt == 0 and len(kept_rows) == len(uw.get("product_cycles", [])) and len(kept_rows) > 1:
+                    kept_rows = kept_rows[:-1]
+                uw["product_cycles"] = kept_rows
+                if cyc_editor_key in st.session_state:
+                    del st.session_state[cyc_editor_key]
+                st.rerun()
 
         cleaned_cycles = []
         for _, r in edited_cyc_df.iterrows():
+            if bool(r.get("_delete", False)):
+                continue
             p_name = "" if pd.isna(r.get("product_name")) else str(r.get("product_name") or "").strip()
             s_name = "" if pd.isna(r.get("supplier_name")) else str(r.get("supplier_name") or "").strip()
             if not p_name and _safe_num(r.get("disbursement_allocated_bil")) == 0.0:
@@ -115,8 +194,7 @@ def render_product_cycle_and_voucher_panel(
                     "repayment_plan_days": _safe_num(r.get("repayment_plan_days"), 90.0),
                 }
             )
-        if cleaned_cycles:
-            uw["product_cycles"] = cleaned_cycles
+        uw["product_cycles"] = cleaned_cycles
 
         cycle_summary = analyze_product_cycles(uw["product_cycles"], kunn_tenor_months=kunn_tenor_months)
         uw["cycle_summary"] = cycle_summary

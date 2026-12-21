@@ -27,6 +27,7 @@ def build_step5_pdf_payload(
     expert_recommendations: str = "",
     operator_name: str = "",
     extra_underwriting_meta: Optional[Dict[str, Any]] = None,
+    bctc_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
     """
     Xây dựng bộ tham số đầy đủ, chuẩn hóa đơn vị VNĐ và khớp 100% schema cho
@@ -36,6 +37,7 @@ def build_step5_pdf_payload(
         bctc_override_data=bctc_override_data,
         company=company,
         qual_criteria_state=qual_criteria_state,
+        bctc_by_year=bctc_by_year,
     )
     rb = dyn["raw_bil"]
 

@@ -57,6 +57,8 @@ def test_guardrail_blocks_steps_2_to_5_before_loading_profile(isolated_cloud_db)
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     step_options = [
         "2. Rà Soát Tài Chính & CCC",
@@ -85,6 +87,8 @@ def test_full_5_step_credit_appraisal_workflow(isolated_cloud_db):
     db_cloud, _ = isolated_cloud_db
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
     assert not at.exception
 
     # Bước 1: Bấm nút "⚡ Nạp hồ sơ mẫu FPT"
@@ -157,6 +161,7 @@ def test_step5_pdf_with_special_xml_chars_in_company_name(isolated_cloud_db):
     """Kịch bản 5: Doanh nghiệp có tên chứa ký tự '&' (rất phổ biến ở VN: 'Thương mại & Dịch vụ') tại Bước 5."""
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.session_state["flow_chosen"] = True
     at.session_state["profile_loaded"] = True
     at.session_state["active_company"] = {
         "name": "CTCP Thương mại & Đầu tư Minh Phát <Group>",

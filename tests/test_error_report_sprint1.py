@@ -403,6 +403,8 @@ def test_apptest_fresh_boot_upload_fields_empty_with_placeholders(isolated_cloud
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
     assert at.session_state["profile_loaded"] is False
 
     assert at.session_state["upload_ticker_input"] == ""
@@ -431,6 +433,8 @@ def test_apptest_red_box_samples_fpt_vnm_hpg_sync_green_box_and_differ(isolated_
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
     assert not at.exception
 
     snapshots = {}
@@ -513,6 +517,8 @@ def test_apptest_pink_box_cloud_load_syncs_green_box_and_close_clears_all(isolat
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     # Nạp từ Khung Hồng (Kho chung)
     load_cloud_btn = next((b for b in at.button if "Tải Hồ Sơ VNM Từ Kho Chung" in (b.label or "")), None)
@@ -547,6 +553,8 @@ def test_apptest_luong_b_vnm_hpg_disbursement_flow(isolated_cloud_db):
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     mode_radio = next((r for r in at.radio if "Mục đích sử dụng" in (r.label or "")), None)
     assert mode_radio is not None
@@ -577,6 +585,8 @@ def test_apptest_close_profile_from_step1_clears_green_box(isolated_cloud_db):
     """Đóng hồ sơ ngay tại Bước 1 vẫn xóa sạch 3 ô Khung Xanh lá về rỗng không lỗi."""
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
     assert not at.exception
 
     # Giả lập trạng thái đang mở hồ sơ có dữ liệu ở 3 ô Khung Xanh lá

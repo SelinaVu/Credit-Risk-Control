@@ -2196,13 +2196,12 @@ def extract_numbers_from_tokens(tokens, code_token):
             numeric_vals.append(0.0)
             continue
 
-        # Tách mã chỉ tiêu nếu bị dính vào đầu số tiền (ví dụ: "300.665.242.118.219", "140.515.501.714.434")
-        m_prefix = re.match(r'^([1-4]\d{2}|[1-6]\d)[.,](\d{1,3}(?:[.,]\d{3}){2,})$', cleaned_vt)
-        if m_prefix:
-            cand_c = m_prefix.group(1)
-            if not code_token:
-                code_token = cand_c
-            cleaned_vt = m_prefix.group(2)
+        # Chỉ tách mã chỉ tiêu bị dính vào đầu số tiền khi CHƯA có code_token và phần sau dấu chấm đầu không phải cụm 3 chữ số chuẩn hàng nghìn
+        if not code_token:
+            m_prefix = re.match(r'^([1-4]\d{2}|[1-6]\d)[.,](\d{1,2}(?:[.,]\d{3}){2,})$', cleaned_vt)
+            if m_prefix and m_prefix.group(1) in known_std_codes:
+                code_token = m_prefix.group(1)
+                cleaned_vt = m_prefix.group(2)
             
         is_neg = False
         if ("(" in cleaned_vt and ")" in cleaned_vt) or any(cleaned_vt.startswith(p) or cleaned_vt.endswith(p) for p in ["-", "—", "–", "−"]):

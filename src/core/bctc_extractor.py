@@ -47,8 +47,13 @@ KNOWN_COMPANY_NAMES: Dict[str, str] = {
     "POW": "Tổng Công ty Điện lực Dầu khí Việt Nam - CTCP",
     "VJC": "CTCP Hàng không Vietjet",
     "MCH": "CTCP Hàng tiêu dùng Masan",
+    "PAN": "CTCP Tập đoàn PAN",
     "ABT": "CTCP Xuất nhập khẩu Thủy sản Bến Tre",
     "CMF": "CTCP Thực phẩm Cholimex",
+    "CAT": "CTCP Thủy sản Cà Mau",
+    "TCO": "CTCP Vận tải Đa phương thức Duyên Hải",
+    "CLC": "CTCP Cát Lợi",
+    "APF": "CTCP Nông sản Thực phẩm Quảng Ngãi",
 }
 
 IGNORED_FILE_TOKENS = {
@@ -397,12 +402,31 @@ def _extract_panel_excel_metadata_and_items(sheets: Dict[str, pd.DataFrame]) -> 
             except (TypeError, ValueError):
                 pass
 
-        for f_code, col in matched_fin_cols.items():
-            rv = target_row[col]
-            if pd.notna(rv):
-                pv = float(rv) if isinstance(rv, (int, float)) else _parse_vn_number(str(rv))
-                if pv is not None:
-                    items_out[f_code] = pv
+        by_year_panel: Dict[int, Dict[str, float]] = {}
+        for _, vrow in valid_rows.iterrows():
+            row_items: Dict[str, float] = {}
+            for f_code, col in matched_fin_cols.items():
+                rv = vrow[col]
+                if pd.notna(rv):
+                    pv = float(rv) if isinstance(rv, (int, float)) else _parse_vn_number(str(rv))
+                    if pv is not None:
+                        row_items[f_code] = pv
+            if not row_items:
+                continue
+            row_yr = meta_out.get("year", 2024)
+            if yr_col is not None and pd.notna(vrow[yr_col]):
+                try:
+                    row_yr = int(float(vrow[yr_col]))
+                except (TypeError, ValueError):
+                    pass
+            if row_yr and row_yr not in by_year_panel:
+                by_year_panel[int(row_yr)] = row_items
+            if not items_out:
+                items_out.update(row_items)
+
+        if by_year_panel:
+            meta_out["by_year_items"] = by_year_panel
+            meta_out["years"] = sorted(by_year_panel.keys())
         break
 
     return meta_out, items_out
@@ -563,88 +587,332 @@ def _parse_vn_number(token: str) -> Optional[float]:
         return None
 
 
+_OCR_CODE_FIXES: Dict[str, str] = {
+    "i10": "110",
+    "1io": "110",
+    "11o": "110",
+    "i30": "130",
+    "13o": "130",
+    "i40": "140",
+    "14o": "140",
+    "27o": "270",
+    "2oo": "200",
+    "3io": "310",
+    "31o": "310",
+    "s10": "310",
+    "32o": "320",
+    "s20": "320",
+    "3oo": "300",
+    "s00": "300",
+    "4oo": "400",
+    "40o": "400",
+    "41o": "410",
+    "44o": "440",
+}
+
+_ALL_STD_TT200_CODES = {
+    "01", "02", "10", "11", "20", "21", "22", "23", "24", "25", "26", "30", "31", "32", "40", "50", "51", "52", "60", "61", "62", "70",
+    "100", "110", "111", "112", "120", "121", "122", "123", "130", "131", "132", "135", "136", "137", "139",
+    "140", "141", "149", "150", "151", "152", "153", "155",
+    "200", "210", "211", "215", "216", "219", "220", "221", "222", "223", "224", "227", "228", "229", "230", "240", "241", "242",
+    "250", "251", "252", "253", "254", "255", "260", "261", "262", "268", "269", "270",
+    "300", "310", "311", "312", "313", "314", "315", "318", "319", "320", "321", "322", "323", "324",
+    "330", "331", "332", "333", "336", "337", "338", "341", "342", "343",
+    "400", "410", "411", "411A", "411B", "412", "414", "415", "417", "418", "420", "421", "421A", "421B", "422", "429", "430", "440",
+    "511", "632", "635", "OCF",
+}
+
+
+def _normalize_code_token(tok: str) -> str:
+    raw = str(tok or "").strip().strip("|[](){}.:;,")
+    if not raw:
+        return ""
+    low = raw.lower()
+    if low in _OCR_CODE_FIXES:
+        return _OCR_CODE_FIXES[low]
+    # Xử lý mã chỉ tiêu bị dính 1 chữ số cột Thuyết minh (VD: "1105" -> mã 110, thuyết minh 5)
+    if re.fullmatch(r"(110|130|140|270|300|310|320|330|400|410|440)\d", low):
+        return low[:3].upper()
+    if re.fullmatch(r"\d{2,3}[ab]?|ocf", low):
+        return low.upper()
+    return ""
+
+
+def _detect_statement_type(page_txt: str) -> str:
+    """Phân loại trang BCTC thành CDKT / KQKD / LCTT hoặc rỗng (bỏ qua Thuyết minh B09 & Báo cáo kiểm toán)."""
+    if not page_txt or not page_txt.strip():
+        return ""
+    clean_norm = re.sub(r"[^a-z0-9\s]", " ", _strip_accents(page_txt).lower())
+    clean_norm = re.sub(r"\s+", " ", clean_norm).strip()
+    top_text = clean_norm[:800]
+
+    # Bỏ qua trang Thuyết minh BCTC (Mẫu B 09 - DN)
+    if any(k in top_text for k in ["mau b 09", "mau so b 09", "b 09 dn", "b09 dn", "thuyet minh bao cao tai chinh", "ban thuyet minh"]):
+        return "B09"
+
+    # Bỏ qua trang Báo cáo kiểm toán độc lập / Báo cáo Ban Giám đốc thuần văn bản
+    if any(k in top_text for k in ["kiem toan doc lap", "y kien cua kiem toan", "bao cao cua ban tong giam doc", "bao cao cua ban giam doc"]):
+        if not any(m in top_text for m in ["b 01", "b01", "b 02", "b02", "b 03", "b03", "bang can doi ke toan", "ket qua hoat dong kinh doanh", "luu chuyen tien te"]):
+            return ""
+
+    if any(k in top_text for k in ["b 03", "b03", "luu chuyen tien te", "luu chuyen tien"]):
+        return "LCTT"
+    if any(k in top_text for k in ["b 02", "b02", "ket qua hoat dong kinh doanh", "ket qua kinh doanh"]):
+        return "KQKD"
+    if any(
+        k in top_text
+        for k in [
+            "b 01",
+            "b01",
+            "can doi ke toan",
+            "bang can doi",
+            "tai san ngan han",
+            "tai san dai han",
+            "no phai tra",
+            "nguon von",
+            "von chu so huu",
+        ]
+    ):
+        return "CDKT"
+    if "tong cong tai san" in clean_norm or "tong tai san" in clean_norm or "tong cong nguon von" in clean_norm:
+        return "CDKT"
+    if "doanh thu thuan" in clean_norm and "gia von hang ban" in clean_norm:
+        return "KQKD"
+    if "luu chuyen tien thuan" in clean_norm:
+        return "LCTT"
+    return ""
+
+
+def _detect_inline_statement_header(line_clean: str) -> str:
+    """Phát hiện tiêu đề chuyển bảng ngay giữa trang (hỗ trợ PDF gộp nhiều bảng trên cùng 1 trang)."""
+    s = re.sub(r"[^a-z0-9\s]", " ", line_clean)
+    s = re.sub(r"\s+", " ", s).strip()
+    if "bao cao luu chuyen tien te" in s or "mau b 03" in s or "b 03 dn" in s:
+        return "LCTT"
+    if "ket qua hoat dong kinh doanh" in s or "bao cao ket qua kinh doanh" in s or "mau b 02" in s or "b 02 dn" in s:
+        return "KQKD"
+    if "bang can doi ke toan" in s or "mau b 01" in s or "b 01 dn" in s:
+        return "CDKT"
+    return ""
+
+
+def _clean_ocr_bctc_line(line: str) -> str:
+    """Làm sạch nhiễu OCR trên 1 dòng BCTC nhưng bảo toàn tuyệt đối các chữ số đầu của số tiền."""
+    if not line:
+        return ""
+    s = line.replace("|", " ").replace("\t", " ")
+    # Loại bỏ công thức chỉ dẫn kế toán trong ngoặc: (270 = 100 + 200), (60 = 50 - 51 - 52), {30 = 20 + ...}
+    s = re.sub(r"[\(\{]\s*\d{1,3}\s*=\s*[\d\s\+\-\*\/\(\)]+[\)\}]", " ", s)
+    # Loại bỏ mã thuyết minh dạng 22(a), 8(b), 24.1 nằm giữa mã số và số tiền để không dính vào số tiền
+    s = re.sub(r"\b\d{1,2}\([a-zA-Z]\)", " ", s)
+    # Chuẩn hóa số âm trong ngoặc bị cách khoảng trắng: ( 1.234.567 ) -> (1.234.567)
+    s = re.sub(r"\(\s*([0-9][0-9\.,\s]*[0-9])\s*\)", lambda m: "(" + re.sub(r"\s+", "", m.group(1)) + ")", s)
+    # Sửa ký tự nhiễu OCR nằm kẹt giữa các chữ số của cùng 1 số tiền:
+    # VD: "9.066.645.462.13]1" -> "9.066.645.462.131", "15:529.385.723.970" -> "15.529.385.723.970"
+    s = re.sub(r"(?<=\d)[\]\[\}\{](?=\d)", "", s)
+    s = re.sub(r"(?<=\d):(?=\d{3}\b)", ".", s)
+    # VD: "31.J155.474.118.994" -> ký tự nhiễu đơn [JIl!] ngay sau dấu chấm trước cụm 3 chữ số
+    s = re.sub(r"(?<=\d\.)[JIl!¡](?=\d{3}(?:[.,]\d{3})+)", "", s)
+    # VD: "16.087598.046,958" -> thiếu dấu chấm giữa 2 nhóm 3 chữ số
+    s = re.sub(r"\b(\d{1,3}\.\d{3})(\d{3}(?:[.,]\d{3})+)\b", r"\1.\2", s)
+    # Nối cụm số hàng nghìn bị đứt khoảng trắng do font PDF: "5.065 330.964" -> "5.065.330.964"
+    s = re.sub(r"\b(\d{1,3}(?:\.\d{3})+)\s+(\d{3}(?:\.\d{3})*)\b", r"\1.\2", s)
+    s = re.sub(r"\b(\d{1,3})\.\s+(\d{3}(?:\.\d{3})+)\b", r"\1.\2", s)
+    # Tách 2 cột số tiền bị OCR nối dính nhau bằng dấu chấm:
+    # VD: "5.677.335.607.288.5.789.870.873.591" -> "5.677.335.607.288 5.789.870.873.591"
+    s = re.sub(r"(\(?-?\d{1,3}(?:[.,]\d{3}){2,}\)?)[.,](\(?-?\d{1,2}(?:[.,]\d{3}){2,}\)?)", r"\1 \2", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: str = "") -> Optional[str]:
-    """Ánh xạ 1 dòng BCTC (theo Mã số TT200 + Nhãn tiếng Việt) về 1 trong 12 mã chuẩn của FinTrust."""
-    c = str(code_str or "").strip().split(".")[0].upper()
+    """
+    Ánh xạ 1 dòng BCTC (theo Mã số TT200 + Nhãn tiếng Việt + Ngữ cảnh bảng CDKT/KQKD/LCTT)
+    về 1 trong 12 mã chuẩn FinTrust (hoặc mã phụ trợ `_300`, `_330`, `_20_GP`, `_22_FIN` để đối chiếu).
+    """
+    c = _normalize_code_token(code_str)
     lbl = _strip_accents(label_str or "").lower()
-    lbl_compact = re.sub(r"\s+", "", lbl)
+    lbl_compact = re.sub(r"[^a-z0-9]", "", lbl)
+    stmt = (statement_hint or "").upper()
 
-    # 1. Khớp trực tiếp theo Mã số Thông tư 200 + kiểm tra ngữ cảnh nhãn
-    if c == "110" and ("tien" in lbl_compact or not lbl_compact):
-        return "110"
-    if c == "130" and ("phaithu" in lbl_compact or not lbl_compact):
-        return "130"
-    if c == "140" and ("tonkho" in lbl_compact or not lbl_compact):
-        return "140"
-    if c in ("270", "440") and any(k in lbl_compact for k in ["tongcongtaisan", "tongtaisan", "tongcongnguonvon"]):
-        return "200"
-    if c == "200" and ("tongtaisan" in lbl_compact or "tongcongtaisan" in lbl_compact or not lbl_compact):
-        return "200"
-    if c == "310" and ("nonganhan" in lbl_compact or not lbl_compact):
-        return "310"
-    if c in ("320", "311") and ("vay" in lbl_compact or c == "311" and not lbl_compact):
-        return "311"
-    if c in ("400", "410") and ("vonchusohuu" in lbl_compact or (c == "400" and not lbl_compact)):
-        return "400"
-    if c in ("10", "511") and ("doanhthuthuan" in lbl_compact or (c == "511" and not lbl_compact)):
-        return "511"
-    if c in ("11", "632") and ("giavon" in lbl_compact or (c == "632" and not lbl_compact)):
-        return "632"
-    if c in ("23", "22", "635") and any(k in lbl_compact for k in ["laivay", "chiphitaichinh"]) or (c == "635" and not lbl_compact):
-        return "635"
-    if c == "60" and ("loinhuansauthue" in lbl_compact or not lbl_compact):
-        return "60"
-    if c == "OCF" or (c == "20" and ("luuchuyentienthuan" in lbl_compact or statement_hint == "LCTT")):
-        if "dautu" not in lbl_compact and "taichinh" not in lbl_compact:
-            return "OCF"
+    is_cdkt = stmt in ("", "CDKT")
+    is_kqkd = stmt in ("", "KQKD")
+    is_lctt = stmt in ("", "LCTT")
 
-    # 2. Khớp theo nhãn tiếng Việt (khi cột Mã số bị lệch hoặc OCR mất mã)
+    # 1. Khớp trực tiếp theo Mã số Thông tư 200 có kiểm soát chéo loại báo cáo
+    if is_cdkt:
+        if c == "110" and ("tien" in lbl_compact or not lbl_compact):
+            return "110"
+        if c == "130" and ("phaithu" in lbl_compact or not lbl_compact):
+            return "130"
+        if c == "140" and ("tonkho" in lbl_compact or not lbl_compact):
+            return "140"
+        if c in ("270", "440") and (
+            any(k in lbl_compact for k in ["tongcongtaisan", "tongtaisan", "tongcongnguonvon", "tongnguonvon"])
+            or not lbl_compact
+        ):
+            return "200"
+        if c == "200" and ("daihan" not in lbl_compact) and (
+            "tongtaisan" in lbl_compact or "tongcongtaisan" in lbl_compact or not lbl_compact
+        ):
+            return "200"
+        if c == "300" and ("nophaitra" in lbl_compact or not lbl_compact):
+            return "_300"
+        if c == "310" and ("nonganhan" in lbl_compact or "nonhan" in lbl_compact or not lbl_compact):
+            return "310"
+        if c == "330" and ("nodaihan" in lbl_compact or not lbl_compact):
+            return "_330"
+        if c == "320" and ("vay" in lbl_compact or not lbl_compact):
+            return "311"
+        if c == "311" and ("vay" in lbl_compact or (not lbl_compact and stmt == "")):
+            return "311"
+        if c in ("400", "410") and (
+            "vonchusohuu" in lbl_compact or "vonchasohuu" in lbl_compact or "vonchusohiru" in lbl_compact or (c == "400" and not lbl_compact)
+        ):
+            return "400"
+
+    if is_kqkd and stmt != "LCTT":
+        if c in ("10", "511") and ("doanhthuthuan" in lbl_compact or "dichvu" in lbl_compact or not lbl_compact):
+            if "giamtru" not in lbl_compact:
+                return "511"
+        if c in ("11", "632") and ("giavon" in lbl_compact or "giaven" in lbl_compact or not lbl_compact):
+            return "632"
+        if c == "20" and stmt == "KQKD" and ("loinhuangop" in lbl_compact or not lbl_compact):
+            return "_20_GP"
+        if c in ("23", "635") and (
+            any(k in lbl_compact for k in ["laivay", "chiphitaichinh"]) or (c == "635" and not lbl_compact)
+        ):
+            if "doanhthu" not in lbl_compact and "thunhap" not in lbl_compact:
+                return "635"
+        if c == "22" and "chiphitaichinh" in lbl_compact and "doanhthu" not in lbl_compact:
+            return "_22_FIN"
+        if c == "60" and (
+            "loinhuansauthue" in lbl_compact
+            or (stmt == "KQKD" and "tiendau" not in lbl_compact and "tuongduongtien" not in lbl_compact)
+        ):
+            if "chuaphanphoi" not in lbl_compact and "congtyme" not in lbl_compact and "khongkiemsoat" not in lbl_compact:
+                return "60"
+
+    if is_lctt:
+        if c == "OCF" or (c == "20" and (stmt == "LCTT" or "luuchuyentienthuan" in lbl_compact)):
+            if "dautu" not in lbl_compact and "taichinh" not in lbl_compact and "loinhuangop" not in lbl_compact:
+                return "OCF"
+
+    # 2. Khớp theo nhãn tiếng Việt (khi cột Mã số bị lệch hoặc mờ trên bản scan)
     if not lbl_compact:
         return None
-    if "tienvatuongduongtien" in lbl_compact or lbl_compact.startswith("iatien") or lbl_compact == "tien":
-        return "110"
-    if "cackhoanphaithunganhan" in lbl_compact or "phaithunganhan" in lbl_compact and "khachhang" not in lbl_compact:
-        return "130"
-    if ("hangtonkho" in lbl_compact) and "duphong" not in lbl_compact and "batdongsan" not in lbl_compact:
-        return "140"
-    if "tongcongtaisan" in lbl_compact or lbl_compact == "tongtaisan":
-        return "200"
-    if ("nonganhan" in lbl_compact) and "vay" not in lbl_compact and "phaithu" not in lbl_compact:
-        return "310"
-    if "vayvanothuetaichinhnganhan" in lbl_compact or "vaynganhan" in lbl_compact:
-        return "311"
-    if ("vonchusohuu" in lbl_compact) and "tong" not in lbl_compact and "no" not in lbl_compact:
-        return "400"
-    if "doanhthuthuan" in lbl_compact:
-        return "511"
-    if "giavonhangban" in lbl_compact:
-        return "632"
-    if "chiphilaivay" in lbl_compact or ("chiphitaichinh" in lbl_compact and "thu" not in lbl_compact):
-        return "635"
-    if "loinhuansauthue" in lbl_compact and "chuaphanphoi" not in lbl_compact and "congtyme" not in lbl_compact:
-        return "60"
-    if "luuchuyentienthuantuhoatdongkinhdoanh" in lbl_compact or (
-        "luuchuyentienthuan" in lbl_compact and "kinhdoanh" in lbl_compact
-    ):
-        return "OCF"
+
+    if is_cdkt:
+        if (
+            "tienvacackhoantuongduongtien" in lbl_compact
+            or "tienvatuongduongtien" in lbl_compact
+            or lbl_compact.startswith("iatien")
+            or lbl_compact == "tien"
+        ) and "daunam" not in lbl_compact and "cuoinam" not in lbl_compact and "luuchuyen" not in lbl_compact:
+            return "110"
+        if ("cackhoanphaithunganhan" in lbl_compact or "phaithunganhan" in lbl_compact) and not any(
+            neg in lbl_compact for neg in ["khachhang", "chovay", "khac", "duphong", "khodoi"]
+        ):
+            return "130"
+        if "hangtonkho" in lbl_compact and not any(
+            neg in lbl_compact for neg in ["duphong", "batdongsan", "1hangtonkho"]
+        ):
+            if c not in ("141", "149"):
+                return "140"
+        if any(k in lbl_compact for k in ["tongcongtaisan", "tongtaisan", "tongcongnguonvon", "tongnguonvon"]):
+            return "200"
+        if ("nonganhan" in lbl_compact or "1nonganhan" in lbl_compact) and not any(
+            neg in lbl_compact for neg in ["vay", "phaithu", "phaitra", "thue", "noibo"]
+        ):
+            return "310"
+        if ("vayvanothuetaichinhnganhan" in lbl_compact or "vaynganhan" in lbl_compact) and "daihan" not in lbl_compact and "chovay" not in lbl_compact:
+            return "311"
+        if ("vonchusohuu" in lbl_compact or "dvonchusohuu" in lbl_compact) and not any(
+            neg in lbl_compact for neg in ["tong", "nophaitra", "khac"]
+        ):
+            return "400"
+
+    if is_kqkd and stmt != "LCTT":
+        if "doanhthuthuan" in lbl_compact and "giamtru" not in lbl_compact:
+            return "511"
+        if "giavonhangban" in lbl_compact:
+            return "632"
+        if "chiphilaivay" in lbl_compact and "dathu" not in lbl_compact and "datra" not in lbl_compact:
+            return "635"
+        if "chiphitaichinh" in lbl_compact and "doanhthu" not in lbl_compact and "thu" not in lbl_compact:
+            return "_22_FIN"
+        if "loinhuansauthue" in lbl_compact and not any(
+            neg in lbl_compact for neg in ["chuaphanphoi", "congtyme", "codong", "khongkiemsoat"]
+        ):
+            return "60"
+
+    if is_lctt:
+        if "luuchuyentienthuantuhoatdongkinhdoanh" in lbl_compact or (
+            "luuchuyentienthuan" in lbl_compact and "kinhdoanh" in lbl_compact
+        ):
+            return "OCF"
+
     return None
 
 
-def _extract_raw_items_from_excel(raw_bytes: bytes) -> Dict[str, float]:
-    found: Dict[str, float] = {}
+def _finalize_aux_items(item_map: Dict[str, float]) -> Dict[str, float]:
+    """Áp dụng hằng đẳng thức kế toán từ các mã phụ trợ (_22_FIN, _300, _330, _20_GP) và dọn khóa tạm."""
+    out = dict(item_map)
+    if ("635" not in out or out["635"] == 0.0) and out.get("_22_FIN", 0.0) != 0.0:
+        out["635"] = out["_22_FIN"]
+    if ("310" not in out or out["310"] == 0.0) and out.get("_300", 0.0) > 0 and out.get("_330", 0.0) >= 0:
+        inferred_cl = out["_300"] - out["_330"]
+        if inferred_cl > 0:
+            out["310"] = inferred_cl
+    if ("400" not in out or out["400"] == 0.0) and out.get("200", 0.0) > 0 and out.get("_300", 0.0) > 0:
+        inferred_eq = out["200"] - out["_300"]
+        if inferred_eq > 0:
+            out["400"] = inferred_eq
+    if ("632" not in out or out["632"] == 0.0) and out.get("511", 0.0) > 0 and out.get("_20_GP", 0.0) != 0.0:
+        inferred_cogs = out["511"] - out["_20_GP"]
+        if inferred_cogs > 0:
+            out["632"] = inferred_cogs
+    for k in list(out.keys()):
+        if k.startswith("_"):
+            del out[k]
+    return out
+
+
+def _extract_raw_items_by_year_from_excel(raw_bytes: bytes, default_year: int = 2024) -> Dict[int, Dict[str, float]]:
+    """Trích xuất dữ liệu BCTC theo từng năm từ tệp Excel (hỗ trợ cả bảng ngang đa dòng & bảng dọc TT200 đa cột)."""
     sheets = _read_excel_sheets(raw_bytes)
-    _, panel_items = _extract_panel_excel_metadata_and_items(sheets)
+    panel_meta, panel_items = _extract_panel_excel_metadata_and_items(sheets)
     if len(panel_items) >= 4:
-        return panel_items
+        by_yr = panel_meta.get("by_year_items")
+        if isinstance(by_yr, dict) and by_yr:
+            return {int(y): _finalize_aux_items(d) for y, d in by_yr.items() if d}
+        yr = int(panel_meta.get("year") or default_year)
+        return {yr: _finalize_aux_items(panel_items)}
+
+    by_year: Dict[int, Dict[str, float]] = {}
 
     for sname, df in sheets.items():
         if df is None or df.empty:
             continue
         sname_clean = _strip_accents(sname).lower()
-        stmt_hint = "LCTT" if any(k in sname_clean for k in ["lctt", "luu chuyen", "cash"]) else ""
+        if any(k in sname_clean for k in ["lctt", "luu chuyen", "cash"]):
+            stmt_hint = "LCTT"
+        elif any(k in sname_clean for k in ["kqkd", "ket qua", "income", "pnl"]):
+            stmt_hint = "KQKD"
+        elif any(k in sname_clean for k in ["cdkt", "can doi", "balance"]):
+            stmt_hint = "CDKT"
+        else:
+            stmt_hint = ""
+
+        # Tìm năm báo cáo trong các dòng tiêu đề phía trên bảng (VD: "Tại ngày 31/12/2024")
+        sheet_base_year = default_year
+        for r_idx in range(min(8, len(df))):
+            r_txt = " ".join(str(x) for x in df.iloc[r_idx].dropna().tolist())
+            yrs_in_hdr = [int(y) for y in re.findall(r"(?<!\d)(20[12]\d)(?!\d)", r_txt)]
+            if yrs_in_hdr:
+                sheet_base_year = max(yrs_in_hdr)
+                break
 
         work_df = df.copy()
-        # Nếu dòng đầu tiên là tiêu đề phụ, nâng dòng chứa "Mã số" / "Chỉ tiêu" lên làm header
         for r_idx in range(min(12, len(work_df))):
             row_txt = " ".join(_strip_accents(str(x)).lower() for x in work_df.iloc[r_idx].dropna().tolist())
             if any(k in row_txt for k in ["ma so", "chi tieu", "khoan muc", "so goc", "so ap dung"]):
@@ -671,25 +939,30 @@ def _extract_raw_items_from_excel(raw_bytes: bytes) -> Dict[str, float]:
         label_col = None
         num_cols = []
         for col in cols:
-            cs = _strip_accents(str(col)).lower()
-            if code_col is None and any(k in cs for k in ["ma so", "maso", "code"]) or cs == "ma":
+            cs = _strip_accents(str(col)).lower().strip()
+            if code_col is None and (any(k in cs for k in ["ma so", "maso", "code"]) or cs == "ma"):
                 code_col = col
             elif label_col is None and any(k in cs for k in ["khoan muc", "chi tieu", "noi dung", "item"]):
                 label_col = col
-            else:
+            elif not any(k in cs for k in ["thuyet minh", "note", "so goc", "chenh lech", "nguon", "remark", "ly do"]):
                 num_cols.append(col)
 
-        # Ưu tiên cột năm mới nhất (VD: 2024 > 2023) hoặc cột "Số Áp Dụng" / "Số cuối năm"
-        preferred_num_cols = sorted(
-            num_cols,
-            key=lambda c: (
-                2
-                if any(k in _strip_accents(str(c)).lower() for k in ["so ap dung", "cuoi nam", "cuoi ky"])
-                else (1 if re.search(r"20[2-3]\d", str(c)) else 0),
-                int(re.search(r"(20[1-3]\d)", str(c)).group(1)) if re.search(r"(20[1-3]\d)", str(c)) else 0,
-            ),
-            reverse=True,
-        )
+        # Ánh xạ từng cột số sang năm tài chính tương ứng
+        col_year_pairs: List[Tuple[Any, int]] = []
+        for ncol in num_cols:
+            cs = _strip_accents(str(ncol)).lower()
+            m_yr = re.search(r"(?<!\d)(20[12]\d)(?!\d)", str(ncol))
+            if m_yr:
+                col_year_pairs.append((ncol, int(m_yr.group(1))))
+            elif any(k in cs for k in ["so ap dung", "cuoi nam", "cuoi ky", "nam nay"]):
+                col_year_pairs.append((ncol, sheet_base_year))
+            elif any(k in cs for k in ["dau nam", "dau ky", "nam truoc"]):
+                col_year_pairs.append((ncol, sheet_base_year - 1))
+
+        if not col_year_pairs and num_cols:
+            col_year_pairs.append((num_cols[0], sheet_base_year))
+            if len(num_cols) >= 2:
+                col_year_pairs.append((num_cols[1], sheet_base_year - 1))
 
         for _, row in work_df.iterrows():
             raw_c_val = row[code_col] if code_col is not None else None
@@ -704,102 +977,395 @@ def _extract_raw_items_from_excel(raw_bytes: bytes) -> Dict[str, float]:
                 l_val = str(row.iloc[0] or "")
                 c_val = str(row.iloc[1] or "")
 
+            inline_stmt = _detect_inline_statement_header(_strip_accents(l_val).lower())
+            if inline_stmt:
+                stmt_hint = inline_stmt
+                continue
+
             target = _match_row_to_fintrust_code(c_val, l_val, stmt_hint)
             if not target:
                 continue
 
-            for ncol in preferred_num_cols:
+            is_explicit_interest = target == "635" and (
+                _normalize_code_token(c_val) in ("23", "635")
+                or "laivay" in _strip_accents(l_val).lower().replace(" ", "")
+            )
+
+            for ncol, yr in col_year_pairs:
                 raw_v = row[ncol]
                 if isinstance(raw_v, pd.Series):
                     raw_v = raw_v.iloc[0] if not raw_v.empty else None
                 if raw_v is None or pd.isna(raw_v):
                     continue
                 parsed = float(raw_v) if isinstance(raw_v, (int, float)) else _parse_vn_number(str(raw_v))
-                if parsed is not None and (target not in found or found[target] == 0.0):
-                    # Riêng mã 23 (Chi phí lãi vay) được ưu tiên ghi đè mã 22 (Chi phí tài chính)
-                    found[target] = parsed
-                    break
-                elif parsed is not None and target == "635" and "laivay" in _strip_accents(l_val).lower().replace(" ", ""):
-                    found[target] = parsed
-                    break
-    return found
+                if parsed is None:
+                    continue
+                by_year.setdefault(yr, {})
+                if target not in by_year[yr] or by_year[yr][target] == 0.0:
+                    by_year[yr][target] = parsed
+                elif is_explicit_interest:
+                    by_year[yr][target] = parsed
+
+    return {yr: _finalize_aux_items(items) for yr, items in by_year.items() if items}
 
 
-def _extract_raw_items_from_pdf(raw_bytes: bytes) -> Tuple[Dict[str, float], int]:
-    found: Dict[str, float] = {}
-    pages = _read_pdf_pages_text(raw_bytes, max_pages=25)
-    page_count = len(pages)
-    num_pattern = re.compile(r"\(?-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?\)?|\(?-?\d+(?:[.,]\d+)?\)?")
+def _extract_raw_items_from_excel(raw_bytes: bytes) -> Dict[str, float]:
+    by_year = _extract_raw_items_by_year_from_excel(raw_bytes)
+    if not by_year:
+        return {}
+    latest_yr = max(by_year.keys())
+    return by_year[latest_yr]
 
+
+def _infer_pdf_base_year(pages: List[str], filename: str = "") -> int:
+    fn_years = [int(y) for y in re.findall(r"(?<!\d)(20[12]\d)(?!\d)", filename or "")]
+    if fn_years:
+        return max(fn_years)
+    joined_head = "\n".join(pages[:15])
+    head_clean = _strip_accents(joined_head)
+    period_years = [
+        int(y)
+        for y in re.findall(
+            r"(?:ket\s*thuc\s*ngay|tai\s*ngay|31[\/\.-]12[\/\.-]|30[\/\.-]09[\/\.-])\s*(?:31[\/\.-]12[\/\.-]|30[\/\.-]09[\/\.-])?(20[12]\d)",
+            head_clean,
+            re.IGNORECASE,
+        )
+    ]
+    if period_years:
+        return max(period_years)
+    col_years = [int(y) for y in re.findall(r"\b(20[12]\d)\b", head_clean) if 2018 <= int(y) <= 2030]
+    if col_years:
+        return max(col_years)
+    return 2024
+
+
+def _parse_bctc_pages_to_years(pages: List[str], base_year: int) -> Dict[int, Dict[str, float]]:
+    """
+    Phân tích danh sách văn bản từng trang PDF (từ lớp text hoặc từ OCR) thành dữ liệu 2 cột năm `[base_year, base_year - 1]`.
+    Hỗ trợ cả bố cục Mã số đứng đầu dòng (EY/PwC) và Mã số đứng trước cột số (KPMG/Deloitte),
+    kèm cơ chế ghép dòng bị ngắt và bảo toàn tuyệt đối các chữ số đầu của số tiền.
+    """
+    by_year: Dict[int, Dict[str, float]] = {base_year: {}, base_year - 1: {}}
+    num_tok_re = re.compile(r"^\(?-?\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?\)?$|^\(?-?\d+(?:[.,]\d+)?\)?$")
+    zero_dash_set = {"-", "–", "—", "−"}
+
+    last_stmt = ""
     for page_txt in pages:
-        p_clean = _strip_accents(page_txt).lower()
-        # Bỏ qua các trang thuyết minh dài dòng nếu đã có đủ chỉ tiêu, chỉ quét trang bảng biểu
-        stmt_hint = "LCTT" if "luu chuyen tien te" in p_clean else ""
-        for line in page_txt.splitlines():
-            line_s = line.strip()
-            if len(line_s) < 6:
+        if not page_txt or not page_txt.strip():
+            continue
+        detected_stmt = _detect_statement_type(page_txt)
+        if detected_stmt == "B09":
+            continue
+        if detected_stmt:
+            last_stmt = detected_stmt
+        stmt_hint = detected_stmt or last_stmt
+        if not stmt_hint:
+            continue
+
+        raw_lines = page_txt.splitlines()
+        pending_code = ""
+        pending_label = ""
+
+        for raw_line in raw_lines:
+            cleaned = _clean_ocr_bctc_line(raw_line)
+            if len(cleaned) < 2:
                 continue
-            # Tách các con số ở cuối dòng
-            tokens = line_s.split()
+
+            line_no_acc = _strip_accents(cleaned).lower()
+            inline_stmt = _detect_inline_statement_header(line_no_acc)
+            if inline_stmt:
+                stmt_hint = inline_stmt
+                last_stmt = inline_stmt
+                pending_code = ""
+                pending_label = ""
+                continue
+
+            tokens = cleaned.split()
+            if not tokens:
+                continue
+
+            # 1. Tách các con số ở cuối dòng (bỏ qua ký tự nhiễu 1-2 chữ cái cuối dòng của OCR như 'GI', 'N', 'à')
+            end_ptr = len(tokens)
+            while end_ptr > 0 and re.fullmatch(r"[^0-9]{1,2}", tokens[end_ptr - 1]):
+                # Không cắt nếu dòng không có số nào phía trước
+                if any(any(ch.isdigit() for ch in t) for t in tokens[: end_ptr - 1]):
+                    end_ptr -= 1
+                else:
+                    break
+
             nums_tail: List[float] = []
-            text_end_idx = len(tokens)
-            for idx in range(len(tokens) - 1, -1, -1):
-                tok = tokens[idx]
-                if num_pattern.fullmatch(tok):
+            raw_num_tokens: List[str] = []
+            text_end_idx = end_ptr
+            for idx in range(end_ptr - 1, -1, -1):
+                tok = tokens[idx].strip(".,;:_~*")
+                if not tok:
+                    # Bỏ qua dấu chấm lửng OCR ('.', '..') nằm xen giữa 2 cột số tiền
+                    continue
+                if tok in zero_dash_set and (nums_tail or idx == end_ptr - 1):
+                    nums_tail.insert(0, 0.0)
+                    raw_num_tokens.insert(0, tok)
+                    text_end_idx = idx
+                    continue
+                if num_tok_re.fullmatch(tok):
+                    # Xử lý tách token có 8-10 nhóm hàng nghìn bị nối dính (2 số VNĐ dính nhau không khoảng trắng)
+                    dot_parts = tok.strip("()-").split(".")
+                    if len(dot_parts) in (8, 10) and all(p.isdigit() for p in dot_parts):
+                        half = len(dot_parts) // 2
+                        v1 = _parse_vn_number(".".join(dot_parts[:half]))
+                        v2 = _parse_vn_number(".".join(dot_parts[half:]))
+                        if v1 is not None and v2 is not None:
+                            nums_tail = [v1, v2] + nums_tail
+                            raw_num_tokens = [".".join(dot_parts[:half]), ".".join(dot_parts[half:])] + raw_num_tokens
+                            text_end_idx = idx
+                            continue
                     val = _parse_vn_number(tok)
                     if val is not None:
                         nums_tail.insert(0, val)
+                        raw_num_tokens.insert(0, tok)
                         text_end_idx = idx
                         continue
                 break
 
-            if not nums_tail or text_end_idx == 0:
-                continue
-
-            # Token ngay trước cụm số cuối dòng thường là Mã số TT200 (110, 130, 270, 310, 400, 10, 60, 20...)
             head_tokens = tokens[:text_end_idx]
-            code_cand = ""
-            if head_tokens and re.fullmatch(r"\d{2,3}|OCF", head_tokens[-1].strip(".")):
-                code_cand = head_tokens[-1].strip(".")
-                label_part = " ".join(head_tokens[:-1])
-            else:
-                # Kiểm tra nếu cột thuyết minh (VD: V.01, VI.2) nằm giữa Mã số và Số cuối năm
-                if (
-                    len(head_tokens) >= 2
-                    and re.match(r"^[IVX0-9]+[.,][0-9a-zA-Z]+$", head_tokens[-1])
-                    and re.fullmatch(r"\d{2,3}", head_tokens[-2])
-                ):
-                    code_cand = head_tokens[-2]
-                    label_part = " ".join(head_tokens[:-2])
-                else:
-                    label_part = " ".join(head_tokens)
 
-            target = _match_row_to_fintrust_code(code_cand, label_part, stmt_hint)
-            if not target:
+            # 2. Nhận diện Mã số TT200 ở đầu dòng (bố cục EY/PwC: "110 1. Tiền và...") hoặc ngay trước cụm số (KPMG: "... 110 5 ...")
+            lead_code = ""
+            if head_tokens:
+                c0 = _normalize_code_token(head_tokens[0])
+                if c0 in _ALL_STD_TT200_CODES:
+                    lead_code = c0
+                    head_tokens = head_tokens[1:]
+
+            tail_code = ""
+            if head_tokens:
+                c_last = _normalize_code_token(head_tokens[-1])
+                if c_last in _ALL_STD_TT200_CODES:
+                    tail_code = c_last
+                    head_tokens = head_tokens[:-1]
+                elif len(head_tokens) >= 2:
+                    # Trường hợp cột Thuyết minh (VD: "V.01", "VI.05", "24.1", "27") đứng sau Mã số
+                    note_tok = head_tokens[-1]
+                    c_prev = _normalize_code_token(head_tokens[-2])
+                    if c_prev in _ALL_STD_TT200_CODES and re.fullmatch(r"[IVX0-9]+[.,]?[0-9a-zA-Z]*", note_tok):
+                        tail_code = c_prev
+                        head_tokens = head_tokens[:-2]
+
+            code_cand = tail_code or lead_code
+            label_part = " ".join(head_tokens).strip()
+
+            # 3. Nếu dòng này chỉ có nhãn/mã mà chưa có số tiền ở cuối -> lưu chờ ghép với dòng kế tiếp
+            has_real_fin_numbers = any(abs(x) >= 1_000 or x == 0.0 for x in nums_tail) and len(nums_tail) >= 1
+            if not nums_tail or not has_real_fin_numbers:
+                # Nếu số duy nhất ở cuối thực chất là Mã số TT200 của dòng bị ngắt
+                if len(nums_tail) == 1 and not code_cand:
+                    c_from_num = _normalize_code_token(raw_num_tokens[0])
+                    if c_from_num in _ALL_STD_TT200_CODES:
+                        code_cand = c_from_num
+                if code_cand or len(re.findall(r"[a-zA-Z\u00C0-\u1EF9]", label_part)) >= 4:
+                    if code_cand and code_cand != pending_code:
+                        pending_code = code_cand
+                        pending_label = label_part
+                    else:
+                        pending_label = f"{pending_label} {label_part}".strip()
                 continue
 
-            # Trong BCTC Việt Nam, cột đầu tiên sau Mã số/Thuyết minh là Số cuối năm (hoặc Năm nay)
-            # Bỏ qua nếu số đầu tiên thực chất là Mã số TT200 bị dính vào nums_tail (VD: 110, 270, 310...)
+            # 4. Lọc số cột Thuyết minh / Mã số / Số rác trang bị lọt vào nums_tail
             usable_nums = list(nums_tail)
-            if (
-                not code_cand
-                and len(usable_nums) >= 2
-                and usable_nums[0] in (110, 130, 140, 200, 270, 310, 311, 320, 400, 410, 440, 10, 11, 20, 22, 23, 60)
-                and abs(usable_nums[1]) > 1000
+            usable_raw = list(raw_num_tokens)
+
+            # Loại bỏ số rác nhỏ ở cuối dòng (VD: số thứ tự / rác OCR '1' sau 2 cột tiền tỷ)
+            while (
+                len(usable_nums) >= 3
+                and 0 < abs(usable_nums[-1]) < 100
+                and any(abs(v) >= 1_000_000 for v in usable_nums[:-1])
             ):
-                code_cand = str(int(usable_nums[0]))
+                usable_nums.pop()
+                usable_raw.pop()
+
+            # Nếu chưa bắt được code_cand ở phần chữ, kiểm tra phần tử đầu của usable_nums có phải Mã số TT200 nguyên không
+            if not code_cand and len(usable_nums) >= 2:
+                first_raw = usable_raw[0].strip("()")
+                c_num = _normalize_code_token(first_raw)
+                if (
+                    "." not in first_raw
+                    and "," not in first_raw
+                    and c_num in _ALL_STD_TT200_CODES
+                    and any(abs(v) >= 10_000 or v == 0.0 for v in usable_nums[1:])
+                ):
+                    code_cand = c_num
+                    usable_nums = usable_nums[1:]
+                    usable_raw = usable_raw[1:]
+
+            # Loại bỏ số cột Thuyết minh nhỏ (< 100, không có dấu chấm phân cách nghìn) đứng trước các cột số tiền
+            while (
+                len(usable_nums) >= 2
+                and 0 < abs(usable_nums[0]) < 100
+                and "." not in usable_raw[0]
+                and (any(abs(v) >= 100_000 for v in usable_nums[1:]) or len(usable_nums) >= 3)
+            ):
                 usable_nums = usable_nums[1:]
+                usable_raw = usable_raw[1:]
+
+            # Xử lý AN TOÀN trường hợp hãn hữu Mã số dính liền bằng dấu chấm vào đầu số tiền cột 1
+            # Chỉ tách khi: CHƯA có code_cand, có cột năm trước để đối chiếu độ lớn, và số cột 1 lớn gấp > 80 lần cột 2
+            if not code_cand and len(usable_nums) >= 2 and abs(usable_nums[1]) >= 1_000_000:
+                m_glued = re.match(r"^([1-4]\d{2}|[1-6]\d)[.,](\d{1,3}(?:[.,]\d{3}){2,})$", usable_raw[0])
+                if m_glued and m_glued.group(1) in _ALL_STD_TT200_CODES:
+                    stripped_val = _parse_vn_number(m_glued.group(2))
+                    if stripped_val is not None and abs(usable_nums[0]) > abs(usable_nums[1]) * 80:
+                        code_cand = m_glued.group(1)
+                        usable_nums[0] = stripped_val
 
             if not usable_nums:
                 continue
 
-            chosen_val = usable_nums[0]
-            if target not in found or found[target] == 0.0:
-                found[target] = chosen_val
-            elif target == "635" and "laivay" in _strip_accents(label_part).lower().replace(" ", ""):
-                found[target] = chosen_val
+            # Ghép với nhãn/mã đang chờ từ dòng trên nếu dòng hiện tại là dòng tiếp nối
+            eff_code = code_cand or pending_code
+            if pending_label and (not code_cand or code_cand == pending_code or len(label_part) < 8):
+                eff_label = f"{pending_label} {label_part}".strip()
+            else:
+                eff_label = label_part
 
-    return found, page_count
+            pending_code = ""
+            pending_label = ""
+
+            target = _match_row_to_fintrust_code(eff_code, eff_label, stmt_hint)
+            if not target:
+                continue
+
+            # Lấy tối đa 2 cột số tiền cuối cùng tương ứng [Năm báo cáo, Năm trước]
+            if len(usable_nums) > 2:
+                usable_nums = usable_nums[-2:]
+
+            is_explicit_interest = target == "635" and (
+                eff_code in ("23", "635") or "laivay" in _strip_accents(eff_label).lower().replace(" ", "")
+            )
+            eff_lbl_clean = _strip_accents(eff_label).lower()
+            ocf_force_neg = target == "OCF" and any(
+                k in eff_lbl_clean for k in ["su dung vao", "chi cho", "su dung cho"]
+            )
+
+            for col_idx, val in enumerate(usable_nums[:2]):
+                yr = base_year - col_idx
+                v_clean = -abs(val) if ocf_force_neg else val
+                curr_map = by_year.setdefault(yr, {})
+                if target not in curr_map or curr_map[target] == 0.0:
+                    curr_map[target] = v_clean
+                elif is_explicit_interest:
+                    curr_map[target] = v_clean
+
+    return {yr: _finalize_aux_items(items) for yr, items in by_year.items() if items}
+
+
+def _ocr_pdf_pages_for_bctc(raw_bytes: bytes, max_scan_pages: int = 30) -> List[str]:
+    """
+    Chạy OCR tự động (PyMuPDF + Tesseract tiếng Việt) cho các PDF bản quét ảnh.
+    Tối ưu tốc độ bằng cơ chế dừng sớm ngay khi đã quét qua CDKT + KQKD + LCTT và chạm trang Thuyết minh (B09).
+    """
+    import shutil
+
+    try:
+        import fitz
+        import pytesseract
+        from PIL import Image
+    except Exception:
+        return []
+
+    tess_bin = shutil.which("tesseract")
+    if not tess_bin:
+        for cand_bin in (
+            "/opt/anaconda3/bin/tesseract",
+            "/opt/homebrew/bin/tesseract",
+            "/usr/local/bin/tesseract",
+            r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        ):
+            if os.path.exists(cand_bin):
+                tess_bin = cand_bin
+                break
+    if not tess_bin:
+        return []
+    pytesseract.pytesseract.tesseract_cmd = tess_bin
+
+    try:
+        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+    except Exception:
+        return []
+
+    ocr_pages: List[str] = []
+    seen_stmts: set[str] = set()
+    limit = min(len(doc), max_scan_pages)
+
+    try:
+        mat = fitz.Matrix(200 / 72, 200 / 72)
+        for pno in range(limit):
+            pix = doc[pno].get_pixmap(matrix=mat, colorspace=fitz.csGRAY)
+            img = Image.open(io.BytesIO(pix.tobytes("png")))
+            try:
+                txt = pytesseract.image_to_string(
+                    img,
+                    lang="vie+eng",
+                    config="--psm 6 -c preserve_interword_spaces=1",
+                )
+            except Exception:
+                txt = pytesseract.image_to_string(img, config="--psm 6")
+            ocr_pages.append(txt or "")
+
+            st_type = _detect_statement_type(txt or "")
+            if st_type in ("CDKT", "KQKD", "LCTT"):
+                seen_stmts.add(st_type)
+            elif st_type == "B09" and {"CDKT", "KQKD", "LCTT"}.issubset(seen_stmts):
+                # Đã đi qua đủ 3 bảng báo cáo tài chính chính và bắt đầu sang Thuyết minh -> dừng sớm!
+                break
+    finally:
+        doc.close()
+
+    return ocr_pages
+
+
+def _extract_raw_items_by_year_from_pdf(
+    raw_bytes: bytes,
+    filename: str = "",
+) -> Tuple[Dict[int, Dict[str, float]], int, bool]:
+    """
+    Trích xuất dữ liệu BCTC đa năm từ tệp PDF.
+    Tự động kích hoạt OCR nếu PDF là bản scan ảnh (chỉ có chữ ký số ở trang bìa hoặc thiếu chỉ tiêu cốt lõi).
+    Trả về `(by_year_raw, page_count, used_ocr)`.
+    """
+    pages = _read_pdf_pages_text(raw_bytes, max_pages=35)
+    page_count = len(pages)
+    base_year = _infer_pdf_base_year(pages, filename=filename)
+    by_year = _parse_bctc_pages_to_years(pages, base_year=base_year)
+
+    latest_items = by_year.get(base_year, {})
+    core_matched = sum(1 for c, _ in FINTRUST_12_SCHEMA if latest_items.get(c, 0.0) != 0.0)
+    has_anchor = latest_items.get("200", 0.0) > 0 and latest_items.get("511", 0.0) > 0
+
+    used_ocr = False
+    if core_matched < 6 or not has_anchor:
+        ocr_pages = _ocr_pdf_pages_for_bctc(raw_bytes, max_scan_pages=30)
+        if ocr_pages:
+            page_count = max(page_count, len(ocr_pages))
+            ocr_base_year = _infer_pdf_base_year(ocr_pages, filename=filename)
+            ocr_by_year = _parse_bctc_pages_to_years(ocr_pages, base_year=ocr_base_year)
+            ocr_latest = ocr_by_year.get(ocr_base_year, {})
+            ocr_matched = sum(1 for c, _ in FINTRUST_12_SCHEMA if ocr_latest.get(c, 0.0) != 0.0)
+            if ocr_matched > core_matched:
+                used_ocr = True
+                for yr, yr_map in ocr_by_year.items():
+                    target_map = by_year.setdefault(yr, {})
+                    for k, v in yr_map.items():
+                        if k not in target_map or target_map[k] == 0.0:
+                            target_map[k] = v
+
+    return by_year, page_count, used_ocr
+
+
+def _extract_raw_items_from_pdf(raw_bytes: bytes, filename: str = "") -> Tuple[Dict[str, float], int]:
+    by_year, page_count, _ = _extract_raw_items_by_year_from_pdf(raw_bytes, filename=filename)
+    if not by_year:
+        return {}, page_count
+    latest_yr = max(by_year.keys())
+    return by_year[latest_yr], page_count
 
 
 def _normalize_to_billions(raw_items: Dict[str, float]) -> Tuple[Dict[str, float], str]:
@@ -825,57 +1391,28 @@ def _normalize_to_billions(raw_items: Dict[str, float]) -> Tuple[Dict[str, float
     scaled: Dict[str, float] = {}
     for code, val in raw_items.items():
         v_bil = val / scale
-        # Giá vốn (632) và Chi phí lãi vay (635) trên một số BCTC để trong ngoặc âm -> lấy trị tuyệt đối
+        # Giá vốn (632), Chi phí lãi vay (635) và các khoản mục Tài sản/Nợ để trong ngoặc âm -> lấy trị tuyệt đối
         if code in ("632", "635", "110", "130", "140", "200", "310", "311"):
             v_bil = abs(v_bil)
         scaled[code] = round(v_bil, 2)
     return scaled, detected_unit
 
 
-def _generate_deterministic_fallback_bctc(seed_key: str) -> List[Dict[str, Any]]:
-    """
-    Trường hợp tệp tải lên là PDF ảnh quét chưa có lớp text hoặc tệp mẫu tối giản:
-    Sinh bộ số liệu khởi tạo ổn định theo mã doanh nghiệp (không bị trùng lặp cứng với FPT/ANPHAT_CORP)
-    để Cán bộ Tín dụng đối soát và chỉnh trực tiếp trên bảng Audit Trail.
-    """
-    digest = int(hashlib.sha256((seed_key or "NEW_CORP").encode("utf-8")).hexdigest()[:8], 16)
-    ta = round(120.0 + (digest % 680), 1)  # Quy mô SME/Mid-cap 120 - 800 tỷ VNĐ
-    cash = round(ta * (0.08 + (digest % 9) * 0.01), 1)
-    ar = round(ta * (0.22 + (digest % 11) * 0.01), 1)
-    inv = round(ta * (0.20 + (digest % 10) * 0.01), 1)
-    cl = round(ta * (0.42 + (digest % 12) * 0.01), 1)
-    st_debt = round(cl * 0.58, 1)
-    eq = round(ta - cl - round(ta * 0.08, 1), 1)
-    sales = round(ta * (1.15 + (digest % 8) * 0.12), 1)
-    cogs = round(sales * 0.78, 1)
-    interest = round(st_debt * 0.075, 1)
-    ni = round(sales * 0.068, 1)
-    ocf = round(ni * 1.18, 1)
-
-    vals = {
-        "110": cash,
-        "130": ar,
-        "140": inv,
-        "200": ta,
-        "310": cl,
-        "311": st_debt,
-        "400": eq,
-        "511": sales,
-        "632": cogs,
-        "635": interest,
-        "60": ni,
-        "OCF": ocf,
-    }
-    return [
-        {
-            "Mã Số": code,
-            "Khoản Mục Kế Toán": label,
-            "Số Gốc OCR (tỷ VNĐ)": vals[code],
-            "Số Áp Dụng (tỷ VNĐ)": vals[code],
-            "Lý Do Điều Chỉnh (Remark)": "",
-        }
-        for code, label in FINTRUST_12_SCHEMA
-    ]
+def _build_12_schema_rows(scaled_items: Dict[str, float]) -> List[Dict[str, Any]]:
+    """Tạo bảng 12 khoản mục chuẩn FinTrust từ dict số liệu đã quy đổi tỷ VNĐ (không bịa số giả)."""
+    rows_out: List[Dict[str, Any]] = []
+    for code, label in FINTRUST_12_SCHEMA:
+        val = float(scaled_items.get(code, 0.0))
+        rows_out.append(
+            {
+                "Mã Số": code,
+                "Khoản Mục Kế Toán": label,
+                "Số Gốc OCR (tỷ VNĐ)": val,
+                "Số Áp Dụng (tỷ VNĐ)": val,
+                "Lý Do Điều Chỉnh (Remark)": "",
+            }
+        )
+    return rows_out
 
 
 def extract_bctc_from_uploaded_files(
@@ -883,90 +1420,93 @@ def extract_bctc_from_uploaded_files(
     seed_ticker: str = "",
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
-    Trích xuất trọn bộ 12 khoản mục BCTC chuẩn FinTrust từ danh sách tệp PDF/Excel tải lên.
-    Trả về `(bctc_override_rows, extraction_info)`.
+    Trích xuất trọn bộ 12 khoản mục BCTC chuẩn FinTrust theo TỪNG NĂM từ danh sách tệp PDF/Excel tải lên.
+    Trả về `(latest_year_bctc_rows, extraction_info)` trong đó `extraction_info["bctc_by_year"]`
+    lưu đầy đủ các năm (VD: `"2022"`, `"2023"`, `"2024"`) để người dùng chọn năm đối soát và tính CCC đa năm.
     """
-    merged_raw: Dict[str, float] = {}
+    # Lưu dữ liệu theo năm; ưu tiên số liệu từ cột năm chính của file năm đó hơn cột so sánh năm trước
+    primary_by_year: Dict[int, Dict[str, float]] = {}
+    secondary_by_year: Dict[int, Dict[str, float]] = {}
     total_pages = 0
-    detected_years: set[int] = set()
+    any_ocr_used = False
 
     for fname, raw_bytes in files or []:
         ext = os.path.splitext(fname or "")[1].lower()
-        for ym in re.findall(r"\b(20[12]\d)\b", fname or ""):
-            detected_years.add(int(ym))
+        fn_years = [int(y) for y in re.findall(r"(?<!\d)(20[12]\d)(?!\d)", fname or "")]
+        hint_yr = max(fn_years) if fn_years else 2024
+
         if ext in (".xlsx", ".xls"):
-            item_map = _extract_raw_items_from_excel(raw_bytes)
+            file_by_year = _extract_raw_items_by_year_from_excel(raw_bytes, default_year=hint_yr)
         elif ext == ".pdf":
-            item_map, p_cnt = _extract_raw_items_from_pdf(raw_bytes)
+            file_by_year, p_cnt, used_ocr = _extract_raw_items_by_year_from_pdf(raw_bytes, filename=fname)
             total_pages += p_cnt
+            any_ocr_used = any_ocr_used or used_ocr
         else:
-            item_map = {}
+            file_by_year = {}
 
-        for k, v in item_map.items():
-            if k not in merged_raw or merged_raw[k] == 0.0:
-                merged_raw[k] = v
+        if not file_by_year:
+            continue
 
-    scaled_items, unit_note = _normalize_to_billions(merged_raw)
-    matched_codes = [c for c, _ in FINTRUST_12_SCHEMA if c in scaled_items and scaled_items[c] != 0.0]
+        file_main_yr = max(file_by_year.keys())
+        for yr, item_map in file_by_year.items():
+            dest = primary_by_year if yr == file_main_yr else secondary_by_year
+            yr_bucket = dest.setdefault(yr, {})
+            for k, v in item_map.items():
+                if k not in yr_bucket or yr_bucket[k] == 0.0:
+                    yr_bucket[k] = v
 
-    # Cần tối thiểu 3 chỉ tiêu thực tế (bao gồm Tổng TS hoặc Doanh thu) để coi là bóc tách thành công
-    if len(matched_codes) >= 3 and (scaled_items.get("200", 0.0) > 0 or scaled_items.get("511", 0.0) > 0):
-        ta = scaled_items.get("200", 0.0)
-        sales = scaled_items.get("511", 0.0)
-        if ta <= 0 and sales > 0:
-            ta = round(sales * 0.85, 2)
-            scaled_items["200"] = ta
-        if sales <= 0 and ta > 0:
-            sales = round(ta * 1.10, 2)
-            scaled_items["511"] = sales
+    all_years = sorted(set(primary_by_year.keys()) | set(secondary_by_year.keys()))
+    merged_by_year: Dict[int, Dict[str, float]] = {}
+    for yr in all_years:
+        combined: Dict[str, float] = dict(secondary_by_year.get(yr, {}))
+        for k, v in primary_by_year.get(yr, {}).items():
+            if v != 0.0 or k not in combined:
+                combined[k] = v
+        merged_by_year[yr] = combined
 
-        # Điền giá trị mặc định 0.0 hoặc suy luận kế toán cho các dòng con không xuất hiện riêng lẻ
-        defaults_if_missing = {
-            "110": round(ta * 0.08, 2),
-            "130": round(ta * 0.20, 2),
-            "140": round(ta * 0.18, 2),
-            "200": ta,
-            "310": max(0.0, round(ta - scaled_items.get("400", ta * 0.5), 2)),
-            "311": round(scaled_items.get("310", ta * 0.4) * 0.5, 2),
-            "400": max(0.0, round(ta - scaled_items.get("310", ta * 0.5), 2)),
-            "511": sales,
-            "632": round(sales * 0.78, 2),
-            "635": 0.0,
-            "60": round(sales * 0.06, 2),
-            "OCF": round(scaled_items.get("60", sales * 0.06) * 1.1, 2),
-        }
+    valid_bctc_by_year: Dict[str, List[Dict[str, Any]]] = {}
+    unit_notes: List[str] = []
+    matched_per_year: Dict[str, int] = {}
 
-        rows_out: List[Dict[str, Any]] = []
-        for code, label in FINTRUST_12_SCHEMA:
-            val = scaled_items.get(code, defaults_if_missing[code])
-            rows_out.append(
-                {
-                    "Mã Số": code,
-                    "Khoản Mục Kế Toán": label,
-                    "Số Gốc OCR (tỷ VNĐ)": val,
-                    "Số Áp Dụng (tỷ VNĐ)": val,
-                    "Lý Do Điều Chỉnh (Remark)": "",
-                }
-            )
-        years_str = (
-            f"{min(detected_years)} - {max(detected_years)}"
-            if len(detected_years) >= 2
-            else (str(max(detected_years)) if detected_years else "2024")
-        )
-        return copy.deepcopy(rows_out), {
+    for yr in all_years:
+        scaled_yr, u_note = _normalize_to_billions(merged_by_year[yr])
+        m_codes = [c for c, _ in FINTRUST_12_SCHEMA if scaled_yr.get(c, 0.0) != 0.0]
+        if len(m_codes) >= 3 and (scaled_yr.get("200", 0.0) > 0 or scaled_yr.get("511", 0.0) > 0):
+            valid_bctc_by_year[str(yr)] = _build_12_schema_rows(scaled_yr)
+            matched_per_year[str(yr)] = len(m_codes)
+            if u_note not in unit_notes:
+                unit_notes.append(u_note)
+
+    if valid_bctc_by_year:
+        avail_years = sorted(valid_bctc_by_year.keys())
+        latest_yr_str = avail_years[-1]
+        latest_rows = copy.deepcopy(valid_bctc_by_year[latest_yr_str])
+        years_str = f"{avail_years[0]} - {avail_years[-1]}" if len(avail_years) >= 2 else latest_yr_str
+        return latest_rows, {
             "mode": "parsed",
-            "matched_count": len(matched_codes),
-            "unit_note": unit_note,
+            "used_ocr": any_ocr_used,
+            "matched_count": matched_per_year[latest_yr_str],
+            "matched_per_year": matched_per_year,
+            "unit_note": unit_notes[0] if unit_notes else "tỷ VNĐ",
             "years_label": years_str,
+            "available_years": avail_years,
+            "selected_year": latest_yr_str,
+            "bctc_by_year": valid_bctc_by_year,
             "page_count": total_pages,
         }
 
-    # Fallback an toàn cho PDF ảnh scan mờ hoặc tệp giả lập kiểm thử
-    fallback_rows = _generate_deterministic_fallback_bctc(seed_ticker or (files[0][0] if files else "NEW_CORP"))
-    return fallback_rows, {
+    # Không trích xuất được BCTC hợp lệ: trả về bảng 0.0 minh bạch (KHÔNG sinh số giả SME gây nhầm lẫn)
+    empty_rows = _build_12_schema_rows({})
+    fallback_yr = "2024"
+    return empty_rows, {
         "mode": "ocr_fallback",
-        "matched_count": len(matched_codes),
-        "unit_note": "Ước lượng khởi tạo (Tệp scan chưa có lớp văn bản số — vui lòng kiểm tra lại trên bảng đối soát)",
-        "years_label": "2024",
+        "failed": True,
+        "used_ocr": any_ocr_used,
+        "matched_count": 0,
+        "unit_note": "Không nhận diện được bảng số liệu BCTC tự động — vui lòng kiểm tra tệp hoặc nhập trực tiếp trên bảng đối soát",
+        "years_label": fallback_yr,
+        "available_years": [fallback_yr],
+        "selected_year": fallback_yr,
+        "bctc_by_year": {fallback_yr: copy.deepcopy(empty_rows)},
         "page_count": total_pages,
     }

@@ -397,6 +397,8 @@ def test_ui_bctc_edits_propagate_across_steps_2_3_4_5(isolated_cloud_db):
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     # Nạp hồ sơ mẫu FPT
     load_btn = next((b for b in at.button if "Nạp hồ sơ mẫu" in b.label), None)
@@ -461,6 +463,7 @@ def test_ui_step3_big4_governance_vs_unaudited(isolated_cloud_db):
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
     load_btn = next(b for b in at.button if "Nạp hồ sơ mẫu" in b.label)
     load_btn.click().run()
 
@@ -494,6 +497,7 @@ def test_ui_step5_expert_recommendations_persists_to_sqlite_and_pdf(isolated_clo
     db_cloud, _ = isolated_cloud_db
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
     load_btn = next(b for b in at.button if "Nạp hồ sơ mẫu" in b.label)
     load_btn.click().run()
 
@@ -530,6 +534,7 @@ def test_ui_switching_customer_resets_step5_expert_recommendations(isolated_clou
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     # 1. Nạp FPT và nhập khuyến cáo ở Bước 5
     load_btn = next(b for b in at.button if "Nạp hồ sơ mẫu" in b.label)

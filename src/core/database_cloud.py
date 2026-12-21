@@ -271,8 +271,9 @@ def save_company_profile(
     underwriting_inputs: Optional[Dict[str, Any]] = None,
     operator: str = "Cán bộ Thẩm định",
     year: int = 2024,
+    bctc_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> Tuple[bool, str]:
-    """Lưu toàn bộ hồ sơ doanh nghiệp, nhật ký Audit Trail hiệu chỉnh tay và điểm 5Cs lên Cloud/SQLite."""
+    """Lưu toàn bộ hồ sơ doanh nghiệp, nhật ký Audit Trail hiệu chỉnh tay (đa năm) và điểm 5Cs lên Cloud/SQLite."""
     ticker = str(company.get("ticker", "")).strip().upper()
     if not ticker:
         return False, "Thiếu mã doanh nghiệp (ticker)."
@@ -288,36 +289,50 @@ def save_company_profile(
         "updated_at": now_iso,
     }
 
+    year_rows_map: Dict[int, List[Dict[str, Any]]] = {}
+    if isinstance(bctc_by_year, dict) and bctc_by_year:
+        for yr_k, rows_v in bctc_by_year.items():
+            try:
+                yr_int = int(str(yr_k).strip())
+            except (TypeError, ValueError):
+                continue
+            if isinstance(rows_v, list) and rows_v:
+                year_rows_map[yr_int] = rows_v
+    if not year_rows_map and bctc_override_data:
+        year_rows_map[int(year)] = bctc_override_data
+
     override_rows: List[Dict[str, Any]] = []
     fin_rows: List[Dict[str, Any]] = []
-    for row in bctc_override_data:
-        code = str(row.get("Mã Số", "")).strip()
-        name = str(row.get("Khoản Mục Kế Toán", "")).strip()
-        ocr_val = float(row.get("Số Gốc OCR (tỷ VNĐ)", 0.0))
-        app_val = float(row.get("Số Áp Dụng (tỷ VNĐ)", 0.0))
-        remark = str(row.get("Lý Do Điều Chỉnh (Remark)", "") or "").strip()
-        override_rows.append(
-            {
-                "ticker": ticker,
-                "year": int(year),
-                "item_code": code,
-                "item_name": name,
-                "ocr_value": ocr_val,
-                "applied_value": app_val,
-                "remark": remark,
-                "operator": operator,
-                "updated_at": now_iso,
-            }
-        )
-        fin_rows.append(
-            {
-                "ticker": ticker,
-                "year": int(year),
-                "variable": f"{code}_{name}",
-                "value": app_val,
-                "updated_at": now_iso,
-            }
-        )
+    for yr_int, rows_for_yr in sorted(year_rows_map.items()):
+        for row in rows_for_yr:
+            code = str(row.get("Mã Số", "")).strip()
+            name = str(row.get("Khoản Mục Kế Toán", "")).strip()
+            ocr_val = float(row.get("Số Gốc OCR (tỷ VNĐ)", 0.0))
+            app_val = float(row.get("Số Áp Dụng (tỷ VNĐ)", 0.0))
+            remark = str(row.get("Lý Do Điều Chỉnh (Remark)", "") or "").strip()
+            row_op = str(row.get("Cán Bộ Thao Tác", "") or "").strip() or operator
+            override_rows.append(
+                {
+                    "ticker": ticker,
+                    "year": yr_int,
+                    "item_code": code,
+                    "item_name": name,
+                    "ocr_value": ocr_val,
+                    "applied_value": app_val,
+                    "remark": remark,
+                    "operator": row_op,
+                    "updated_at": now_iso,
+                }
+            )
+            fin_rows.append(
+                {
+                    "ticker": ticker,
+                    "year": yr_int,
+                    "variable": f"{code}_{name}",
+                    "value": app_val,
+                    "updated_at": now_iso,
+                }
+            )
 
     profile_payload = {
         "ticker": ticker,
@@ -433,7 +448,7 @@ def _save_to_sqlite(
 
 
 def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, Any]]:
-    """Tải đầy đủ hồ sơ doanh nghiệp + dữ liệu hiệu chỉnh tay + 5Cs từ Supabase Cloud (hoặc SQLite)."""
+    """Tải đầy đủ hồ sơ doanh nghiệp + dữ liệu hiệu chỉnh tay đa năm + 5Cs từ Supabase Cloud (hoặc SQLite)."""
     ticker = str(ticker).strip().upper()
     if not ticker:
         return None
@@ -448,7 +463,6 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
                     client.table("manual_overrides")
                     .select("*")
                     .eq("ticker", ticker)
-                    .eq("year", int(year))
                     .execute()
                 )
                 prof_resp = (
@@ -459,18 +473,23 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
                     .execute()
                 )
                 prof = prof_resp.data[0] if prof_resp.data else {}
-                overrides = [
-                    {
-                        "Mã Số": r["item_code"],
-                        "Khoản Mục Kế Toán": r["item_name"],
-                        "Số Gốc OCR (tỷ VNĐ)": float(r["ocr_value"]),
-                        "Số Áp Dụng (tỷ VNĐ)": float(r["applied_value"]),
-                        "Lý Do Điều Chỉnh (Remark)": r.get("remark") or "",
-                        "Cán Bộ Thao Tác": r.get("operator") or comp.get("updated_by") or "Cán bộ Thẩm định",
-                        "Cập Nhật Lúc (UTC)": r.get("updated_at") or "",
-                    }
-                    for r in (ov_resp.data or [])
-                ]
+                by_year_cloud: Dict[str, List[Dict[str, Any]]] = {}
+                for r in (ov_resp.data or []):
+                    yr_s = str(int(r.get("year") or year))
+                    by_year_cloud.setdefault(yr_s, []).append(
+                        {
+                            "Mã Số": r["item_code"],
+                            "Khoản Mục Kế Toán": r["item_name"],
+                            "Số Gốc OCR (tỷ VNĐ)": float(r["ocr_value"]),
+                            "Số Áp Dụng (tỷ VNĐ)": float(r["applied_value"]),
+                            "Lý Do Điều Chỉnh (Remark)": r.get("remark") or "",
+                            "Cán Bộ Thao Tác": r.get("operator") or comp.get("updated_by") or "Cán bộ Thẩm định",
+                            "Cập Nhật Lúc (UTC)": r.get("updated_at") or "",
+                        }
+                    )
+                avail_cloud_yrs = sorted(by_year_cloud.keys())
+                sel_yr_cloud = str(int(year)) if str(int(year)) in by_year_cloud else (avail_cloud_yrs[-1] if avail_cloud_yrs else str(int(year)))
+                overrides = by_year_cloud.get(sel_yr_cloud, [])
                 return {
                     "company": {
                         "ticker": comp["ticker"],
@@ -480,6 +499,8 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
                         "quant_score": float(comp.get("quant_score") or 85.0),
                     },
                     "bctc_override_data": overrides,
+                    "bctc_by_year": by_year_cloud,
+                    "selected_bctc_year": sel_yr_cloud,
                     "qual_criteria_state": prof.get("qual_criteria") or {},
                     "quant_w_pct": int(prof.get("quant_weight_pct") or 60),
                     "underwriting_inputs": prof.get("underwriting_inputs") or {},
@@ -497,25 +518,30 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
         if not comp:
             return None
         ov_rows = conn.execute(
-            "SELECT * FROM manual_overrides WHERE ticker = ? AND year = ?",
-            (ticker, int(year)),
+            "SELECT * FROM manual_overrides WHERE ticker = ? ORDER BY year ASC",
+            (ticker,),
         ).fetchall()
         prof = conn.execute(
             "SELECT * FROM appraisal_profiles WHERE ticker = ?", (ticker,)
         ).fetchone()
 
-        overrides = [
-            {
-                "Mã Số": r["item_code"],
-                "Khoản Mục Kế Toán": r["item_name"],
-                "Số Gốc OCR (tỷ VNĐ)": float(r["ocr_value"]),
-                "Số Áp Dụng (tỷ VNĐ)": float(r["applied_value"]),
-                "Lý Do Điều Chỉnh (Remark)": r["remark"] or "",
-                "Cán Bộ Thao Tác": r["operator"] or comp["updated_by"] or "Cán bộ Thẩm định",
-                "Cập Nhật Lúc (UTC)": r["updated_at"] or "",
-            }
-            for r in ov_rows
-        ]
+        by_year_local: Dict[str, List[Dict[str, Any]]] = {}
+        for r in ov_rows:
+            yr_s = str(int(r["year"] if r["year"] is not None else year))
+            by_year_local.setdefault(yr_s, []).append(
+                {
+                    "Mã Số": r["item_code"],
+                    "Khoản Mục Kế Toán": r["item_name"],
+                    "Số Gốc OCR (tỷ VNĐ)": float(r["ocr_value"]),
+                    "Số Áp Dụng (tỷ VNĐ)": float(r["applied_value"]),
+                    "Lý Do Điều Chỉnh (Remark)": r["remark"] or "",
+                    "Cán Bộ Thao Tác": r["operator"] or comp["updated_by"] or "Cán bộ Thẩm định",
+                    "Cập Nhật Lúc (UTC)": r["updated_at"] or "",
+                }
+            )
+        avail_local_yrs = sorted(by_year_local.keys())
+        sel_yr_local = str(int(year)) if str(int(year)) in by_year_local else (avail_local_yrs[-1] if avail_local_yrs else str(int(year)))
+        overrides = by_year_local.get(sel_yr_local, [])
         return {
             "company": {
                 "ticker": comp["ticker"],
@@ -525,6 +551,8 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
                 "quant_score": float(comp["quant_score"] or 85.0),
             },
             "bctc_override_data": overrides,
+            "bctc_by_year": by_year_local,
+            "selected_bctc_year": sel_yr_local,
             "qual_criteria_state": json.loads(prof["qual_criteria"]) if prof and prof["qual_criteria"] else {},
             "quant_w_pct": int(prof["quant_weight_pct"]) if prof and prof["quant_weight_pct"] else 60,
             "underwriting_inputs": (
@@ -858,14 +886,16 @@ def export_profile_package_json(
     quant_w_pct: int,
     operator: str,
     underwriting_inputs: Optional[Dict[str, Any]] = None,
+    bctc_by_year: Optional[Dict[str, List[Dict[str, Any]]]] = None,
 ) -> str:
-    """Đóng gói toàn bộ hồ sơ thẩm định + vết Audit Trail thành chuỗi JSON chuẩn UTF-8."""
+    """Đóng gói toàn bộ hồ sơ thẩm định + vết Audit Trail (đa năm) thành chuỗi JSON chuẩn UTF-8."""
     package = {
         "schema_version": "fintrust_ews_v2.1",
         "exported_at_utc": datetime.now(timezone.utc).isoformat(),
         "exported_by": operator,
         "company": company,
         "bctc_override_data": bctc_override_data,
+        "bctc_by_year": bctc_by_year or {},
         "qual_criteria_state": qual_criteria,
         "quant_w_pct": int(quant_w_pct),
         "underwriting_inputs": underwriting_inputs or {},

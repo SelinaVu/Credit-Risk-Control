@@ -482,6 +482,8 @@ def test_ui_luong_a_step2_tab22_renders_and_reacts_to_voucher_and_cycle_edits(is
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     # Nạp hồ sơ mẫu FPT ở Bước 1
     load_btn = next(b for b in at.button if "Nạp hồ sơ mẫu" in b.label)
@@ -522,6 +524,7 @@ def test_ui_luong_b_b1_b2_b3_voucher_mismatch_triggers_reject_and_persists(isola
     db_cloud, _ = isolated_cloud_db
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_B).run()
     at.button(key="btn_b1_load_sample").click().run()
@@ -564,6 +567,7 @@ def test_ui_luong_b_direct_jump_b1_to_b3_without_b2_computes_voucher_reject(isol
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_B).run()
     at.button(key="btn_b1_load_sample").click().run()

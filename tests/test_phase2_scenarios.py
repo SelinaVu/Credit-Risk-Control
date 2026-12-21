@@ -345,6 +345,8 @@ def test_ui_luong_b_guardrail_and_sample_load(isolated_cloud_db):
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     # Chuyển sidebar sang Luồng B
     at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_B).run()
@@ -386,6 +388,7 @@ def test_ui_luong_b_full_flow_b1_b2_b3_sqlite_and_mode_switch(isolated_cloud_db)
     db_cloud, _ = isolated_cloud_db
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     # 1. Vào Luồng B, nạp FPT
     at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_B).run()
@@ -475,6 +478,7 @@ def test_ui_luong_b_outstanding_exceeds_approved_limit_no_crash(isolated_cloud_d
     """Trong B1 cho phép dư nợ > hạn mức đã duyệt mà không crash widget; B2 kết luận REJECT."""
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
     at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_B).run()
     at.button(key="btn_b1_load_sample").click().run()
 
@@ -495,6 +499,7 @@ def test_ui_luong_b_extracted_zero_limit_widget_bounds(isolated_cloud_db):
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     extracted = extract_contract_from_uploaded_bytes(
         "zero_limit.json", b'{"approved_limit_bil": -50.0}', ticker="FPT"

@@ -298,6 +298,8 @@ def test_ui_step1_data_governance_and_profile_switching_bounds(isolated_cloud_db
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     # Kiểm tra panel Minh bạch Nguồn dữ liệu tại Bước 1
     step1_md = "\n".join(m.value for m in at.markdown)
@@ -349,6 +351,7 @@ def test_ui_luong_a_sme_mech_and_sme_wood_full_5_steps_and_pdf(isolated_cloud_db
 
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     # 1) SME_MECH: 1 -> 2 -> 3 -> 4 -> 5
     _select_luong_a_sample_and_load(at, "SME_MECH")
@@ -413,6 +416,7 @@ def test_ui_luong_b_sme_mech_approves_and_sme_wood_rejects(isolated_cloud_db):
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
     at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_B).run()
     assert not at.exception
 
@@ -483,6 +487,7 @@ def test_ui_privacy_masking_hides_pii_on_banner_and_both_pdfs_while_db_keeps_can
 
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    at.button(key="quick_select_luong_a").click().run()
 
     # Nạp SME_MECH ở Luồng A và bật PII Masking ở Sidebar
     _select_luong_a_sample_and_load(at, "SME_MECH")

@@ -34,7 +34,7 @@ from src.core.sme_profiles import build_listed_sample_payload
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STREAMLIT_APP_PATH = os.path.join(ROOT_DIR, "streamlit_app.py")
 
-STEP_0 = "0. Tổng Quan & Kết Luận"
+STEP_6 = "6. Tổng Quan & Kết Luận"
 STEP_1 = "1. Nạp BCTC & Hồ Sơ"
 STEP_2 = "2. Rà Soát Tài Chính & CCC"
 STEP_3 = "3. Ma Trận Cảnh Báo Sớm EWS"
@@ -100,18 +100,36 @@ def _load_sample_from_step1(at: AppTest, ticker: str) -> None:
 @pytest.mark.slow
 def test_fresh_boot_guide_popover_and_quick_select_luong_a_b(isolated_cloud_db):
     """
-    Màn hình mới khởi động:
-    - Có nút popover '📖 Hướng dẫn sử dụng'.
-    - Có 2 thẻ chọn nhanh đối tượng khách hàng (`quick_select_luong_a`, `quick_select_luong_b`).
+    Màn hình mới khởi động (theo cập nhật Slide 1 & 2 - ErrorReporting_19Dec2026):
+    - Đầu tiên hiển thị màn hình chọn nhanh Luồng A / Luồng B (`quick_select_luong_a`, `quick_select_luong_b`) nền trắng.
     - Bấm `quick_select_luong_b` chuyển sang Luồng B hoạt động không lỗi.
+    - Chuyển về Luồng A qua Sidebar hiển thị popover '📖 Hướng dẫn sử dụng' và Bước 1 (không lặp lại thẻ chọn luồng).
     """
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception, f"Lỗi khi khởi động ứng dụng: {at.exception}"
     assert at.session_state["profile_loaded"] is False
+    assert at.session_state["flow_chosen"] is False
+
+    # 1. Kiểm tra màn hình cổng chọn Luồng A / Luồng B
+    btn_a = at.button(key="quick_select_luong_a")
+    btn_b = at.button(key="quick_select_luong_b")
+    assert "Luồng A" in btn_a.label
+    assert "Luồng B" in btn_b.label
+
+    # 2. Bấm quick_select_luong_b -> chuyển sang Luồng B không lỗi
+    btn_b.click().run()
+    assert not at.exception, f"Lỗi khi bấm quick_select_luong_b: {at.exception}"
+    assert at.session_state["flow_chosen"] is True
+    assert at.session_state["appraisal_mode_radio"] == MODE_LUONG_B
+    stepper_b = at.segmented_control(key="workflow_stepper_luong_b")
+    assert stepper_b is not None
+
+    # 3. Chuyển lại Luồng A qua Sidebar -> có popover Hướng dẫn sử dụng và Bước 1 sạch sẽ
+    at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_A).run()
+    assert not at.exception
     assert at.session_state["workflow_stepper_control"] == STEP_1
 
-    # 1. Kiểm tra popover Hướng dẫn sử dụng
     popovers = at.get("popover")
     guide_popover = next(
         (p for p in popovers if getattr(p.proto.popover, "label", "") == "📖 Hướng dẫn sử dụng"),
@@ -123,34 +141,17 @@ def test_fresh_boot_guide_popover_and_quick_select_luong_a_b(isolated_cloud_db):
     assert "Luồng A (Khách hàng mới)" in all_md
     assert "Luồng B (Khách hàng hiện hữu)" in all_md
 
-    # 2. Kiểm tra 2 thẻ chọn nhanh đối tượng khách hàng ở Bước 1
-    assert "Chọn nhanh Đối tượng Khách hàng" in all_md
-    btn_a = at.button(key="quick_select_luong_a")
-    btn_b = at.button(key="quick_select_luong_b")
-    assert "Luồng A" in btn_a.label
-    assert "Luồng B" in btn_b.label
-
-    # 3. Bấm quick_select_luong_b -> chuyển sang Luồng B không lỗi
-    btn_b.click().run()
-    assert not at.exception, f"Lỗi khi bấm quick_select_luong_b: {at.exception}"
-    assert at.session_state["appraisal_mode_radio"] == MODE_LUONG_B
-    stepper_b = at.segmented_control(key="workflow_stepper_luong_b")
-    assert stepper_b is not None
-
-    # Chuyển lại Luồng A cũng sạch sẽ không lỗi
-    at.sidebar.radio(key="appraisal_mode_radio").set_value(MODE_LUONG_A).run()
-    assert not at.exception
-    assert at.session_state["workflow_stepper_control"] == STEP_1
-
 
 @pytest.mark.slow
 def test_step0_guardrail_before_loading_profile(isolated_cloud_db):
-    """Mở '0. Tổng Quan & Kết Luận' khi chưa nạp hồ sơ -> cảnh báo sạch và nút quay lại Bước 1."""
+    """Mở '6. Tổng Quan & Kết Luận' khi chưa nạp hồ sơ -> cảnh báo sạch và nút quay lại Bước 1."""
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
-    at.segmented_control(key="workflow_stepper_control").set_value(STEP_0).run()
+    at.segmented_control(key="workflow_stepper_control").set_value(STEP_6).run()
     assert not at.exception
     assert any("Chưa có hồ sơ doanh nghiệp" in w.value for w in at.warning)
 
@@ -197,13 +198,18 @@ def test_sample_load_auto_nav_step0_kpis_rec_sync_and_quick_pdf(
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     _load_sample_from_step1(at, ticker)
 
-    # 1. Tự động chuyển sang Step 0
+    # 1. Theo Slide 8 (19Dec2026): Sau khi nạp ở Bước 1, ở lại Bước 1 để rà soát và có nút chuyển sang 6. Tổng Quan & Kết Luận
     assert at.session_state["profile_loaded"] is True
     assert at.session_state["active_company"]["ticker"] == ticker
-    assert at.session_state["workflow_stepper_control"] == STEP_0
+    assert at.session_state["workflow_stepper_control"] == STEP_1
+    at.button(key="step1_go_overview").click().run()
+    assert not at.exception
+    assert at.session_state["workflow_stepper_control"] == STEP_6
 
     # 2. Kết luận sơ bộ
     if expected_conclusion_level == "success":
@@ -215,7 +221,7 @@ def test_sample_load_auto_nav_step0_kpis_rec_sync_and_quick_pdf(
             f"{ticker}: Không thấy banner kết luận Cảnh báo rủi ro cao"
         )
 
-    # 3. Kiểm tra 4 thẻ KPI trên Tổng Quan
+    # 3. Kiểm tra 4 thẻ KPI & 4 thẻ Tờ trình Thẩm định (Slide 4 - 19Dec2026) trên Tổng Quan
     import html as _html
 
     md_ov = _html.unescape("\n".join(m.value for m in at.markdown))
@@ -224,8 +230,13 @@ def test_sample_load_auto_nav_step0_kpis_rec_sync_and_quick_pdf(
         "Chu kỳ Tiền mặt (CCC)",
         "Altman Z'-Score",
         "Cảnh báo EWS",
+        "Hạn mức Khối Thẩm định",
+        "Tài sản Bảo đảm",
+        "Điểm Định tính 5Cs",
+        "ĐIỂM CẦN CHÚ Ý TRƯỚC KHI PHÊ DUYỆT",
+        "KẾT LUẬN THẨM ĐỊNH",
     ):
-        assert card_title in md_ov, f"{ticker}: Thiếu thẻ KPI '{card_title}' trên Tổng Quan"
+        assert card_title in md_ov, f"{ticker}: Thiếu nội dung '{card_title}' trên Tổng Quan"
 
     dyn = compute_dynamic_appraisal_metrics(
         at.session_state["bctc_override_data"],
@@ -240,31 +251,23 @@ def test_sample_load_auto_nav_step0_kpis_rec_sync_and_quick_pdf(
         f"(kiểm tra khóa Altman_Z_Prime vs Altman_Z_Score)"
     )
 
-    # 4. Nhận xét nhanh đồng bộ sang underwriting_inputs["expert_recommendations"] & Bước 5
+    # 4. Nhận xét nhanh đồng bộ sang underwriting_inputs["expert_recommendations"] & Bước 5 (đã bỏ nút PDF dư thừa ở Tổng quan theo Slide 4)
+    assert not any("ov_quick_pdf_download" == getattr(d, "key", "") for d in at.download_button)
     custom_rec = f"Khuyến cáo QA Đợt 2 cho {ticker}: Theo dõi dòng tiền & TSBĐ."
     ov_rec = at.text_area(key="overview_expert_rec_input")
     ov_rec.set_value(custom_rec).run()
     assert not at.exception
     assert at.session_state["underwriting_inputs"]["expert_recommendations"] == custom_rec
 
-    # 5. Kiểm tra nút Xuất Nhanh Tờ Trình PDF không báo lỗi
-    pdf_errors = [e.value for e in at.error if "Lỗi tạo PDF nhanh" in e.value]
-    assert not pdf_errors, f"{ticker}: Lỗi khi tạo PDF nhanh ở Tổng Quan: {pdf_errors}"
-    dl_btn = at.download_button(key="ov_quick_pdf_download")
-    assert "Xuất Nhanh Tờ Trình PDF" in dl_btn.label
-    assert len(captured_pdfs) >= 1
-    assert captured_pdfs[-1][0] == ticker
-    assert captured_pdfs[-1][1].startswith(b"%PDF")
-
-    dl_btn.click().run()
-    assert not at.exception
-
-    # Kiểm tra nhận xét đồng bộ sang Bước 5
+    # Kiểm tra nhận xét đồng bộ sang Bước 5 và xuất PDF chuẩn tại Bước 5
     at.button(key="ov_jump_5").click().run()
     assert not at.exception
     assert at.session_state["workflow_stepper_control"] == STEP_5
     step5_rec = at.text_area(key="step5_expert_recommendations_input")
     assert step5_rec.value == custom_rec
+    assert len(captured_pdfs) >= 1
+    assert captured_pdfs[-1][0] == ticker
+    assert captured_pdfs[-1][1].startswith(b"%PDF")
 
 
 @pytest.mark.slow
@@ -273,9 +276,12 @@ def test_overview_quick_jump_buttons_ov_jump_1_to_5(isolated_cloud_db):
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     _load_sample_from_step1(at, "FPT")
-    assert at.session_state["workflow_stepper_control"] == STEP_0
+    at.button(key="step1_go_overview").click().run()
+    assert at.session_state["workflow_stepper_control"] == STEP_6
 
     jump_targets = [
         ("ov_jump_1", STEP_1, "Tiếp Nhận BCTC"),
@@ -285,8 +291,8 @@ def test_overview_quick_jump_buttons_ov_jump_1_to_5(isolated_cloud_db):
         ("ov_jump_5", STEP_5, "Nhu Cầu Vốn"),
     ]
     for btn_key, expected_step, expected_header_substr in jump_targets:
-        if at.session_state["workflow_stepper_control"] != STEP_0:
-            at.segmented_control(key="workflow_stepper_control").set_value(STEP_0).run()
+        if at.session_state["workflow_stepper_control"] != STEP_6:
+            at.segmented_control(key="workflow_stepper_control").set_value(STEP_6).run()
             assert not at.exception
 
         jump_btn = at.button(key=btn_key)
@@ -319,6 +325,8 @@ def test_cloud_load_also_auto_navigates_to_step0(isolated_cloud_db):
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     cloud_btn = next((b for b in at.button if "Tải Hồ Sơ VNM Từ Kho Chung" in (b.label or "")), None)
     assert cloud_btn is not None
@@ -326,4 +334,7 @@ def test_cloud_load_also_auto_navigates_to_step0(isolated_cloud_db):
     assert not at.exception
     assert at.session_state["profile_loaded"] is True
     assert at.session_state["active_company"]["ticker"] == "VNM"
-    assert at.session_state["workflow_stepper_control"] == STEP_0
+    assert at.session_state["workflow_stepper_control"] == STEP_1
+    at.button(key="step1_go_overview").click().run()
+    assert not at.exception
+    assert at.session_state["workflow_stepper_control"] == STEP_6

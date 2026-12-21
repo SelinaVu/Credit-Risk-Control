@@ -117,6 +117,8 @@ def test_step1_bctc_data_editor_12_rows_height_468_and_audit_trail_save(
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     _load_sample_from_step1(at, ticker)
 
@@ -206,6 +208,8 @@ def test_step2_1_ccc_trend_df_linechart_and_delta_arrows(isolated_cloud_db, tick
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
     assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
+    assert not at.exception
 
     _load_sample_from_step1(at, ticker)
 
@@ -270,6 +274,8 @@ def test_step2_1_ccc_trend_flat_delta_shows_horizontal_marker(isolated_cloud_db)
     """Kiểm tra trường hợp biên: khi chỉ tiêu 2022 == 2024 (vd DSO = 0) thì hiển thị ký hiệu đi ngang `▬`."""
     at = AppTest.from_file(STREAMLIT_APP_PATH, default_timeout=30)
     at.run()
+    assert not at.exception
+    at.button(key="quick_select_luong_a").click().run()
     assert not at.exception
 
     _load_sample_from_step1(at, "FPT")
