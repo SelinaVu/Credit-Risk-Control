@@ -73,8 +73,10 @@ from src.views import (
 # -------------------------------------------------------------------------
 # CẤU HÌNH TRANG STREAMLIT
 # -------------------------------------------------------------------------
+APP_VERSION_BADGE = "v2.2 Enterprise • Cập nhật 23/12/2026"
+
 st.set_page_config(
-    page_title="FinTrust EWS - Hệ Thống Thẩm Định Tín Dụng & Cảnh Báo Sớm",
+    page_title="FinTrust EWS (Bản 23/12/2026) - Thẩm Định Tín Dụng & Cảnh Báo Sớm",
     page_icon="🛡️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -143,10 +145,10 @@ if supabase_auth_mode and st.session_state.auth_user is None:
         )
     with col_login:
         st.markdown(
-            """
+            f"""
             <div class="fintrust-topbar" style="margin-bottom: 0.85rem;">
                 <div>
-                    <div class="fintrust-brand">FINTRUST EWS Cloud</div>
+                    <div class="fintrust-brand">FINTRUST EWS Cloud <span style="font-size:0.72rem; background:#10b981; color:#ffffff; font-weight:700; padding:2px 8px; border-radius:999px; margin-left:6px;">🆕 {APP_VERSION_BADGE}</span></div>
                     <div class="fintrust-subbrand">Đăng nhập Tài khoản Cá nhân — Đồng bộ Audit Trail</div>
                 </div>
             </div>
@@ -285,10 +287,10 @@ elif (not supabase_auth_mode) and required_passcode and not st.session_state.tea
         )
     with col_login:
         st.markdown(
-            """
+            f"""
             <div class="fintrust-topbar" style="margin-bottom: 0.85rem;">
                 <div>
-                    <div class="fintrust-brand">FINTRUST EWS Cloud</div>
+                    <div class="fintrust-brand">FINTRUST EWS Cloud <span style="font-size:0.72rem; background:#10b981; color:#ffffff; font-weight:700; padding:2px 8px; border-radius:999px; margin-left:6px;">🆕 {APP_VERSION_BADGE}</span></div>
                     <div class="fintrust-subbrand">Cổng đăng nhập Nội bộ dành cho Nhóm Thẩm Định Tín Dụng</div>
                 </div>
             </div>
@@ -620,7 +622,13 @@ if not st.session_state.get("flow_chosen", False):
     _, gate_center, _ = st.columns([0.55, 2.5, 0.55])
     with gate_center:
         with st.container(border=True):
-            st.markdown("### 🧭 Chọn Phân Luồng Nghiệp Vụ Thẩm Định")
+            st.markdown(
+                f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:4px;">'
+                f'<span style="font-size:1.3rem; font-weight:800; color:#0f172a;">🧭 Chọn Phân Luồng Nghiệp Vụ Thẩm Định</span>'
+                f'<span style="font-size:0.76rem; font-weight:700; background:#ecfdf5; color:#047857; border:1px solid #6ee7b7; padding:3px 10px; border-radius:999px;">🆕 {APP_VERSION_BADGE}</span>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
             st.caption(
                 f"Xin chào **{st.session_state.operator_name}** — Vui lòng chọn luồng nghiệp vụ để bắt đầu. "
                 "Sau khi chọn, mục Phân luồng sẽ được thu gọn sang thanh điều hướng bên trái để bạn chuyển đổi bất cứ lúc nào."
@@ -804,7 +812,7 @@ st.markdown(
     f"""
 <div class="fintrust-topbar">
     <div>
-        <div class="fintrust-brand">🛡️ FINTRUST EWS <span style="font-size: 0.72rem; background: rgba(255,255,255,0.18); padding: 2px 8px; border-radius: 4px;">v2.1 Enterprise</span> {storage_badge_html}</div>
+        <div class="fintrust-brand">🛡️ FINTRUST EWS <span style="font-size: 0.72rem; background: rgba(16,185,129,0.32); border: 1px solid rgba(110,231,183,0.6); padding: 2px 8px; border-radius: 4px;">🆕 {APP_VERSION_BADGE}</span> {storage_badge_html}</div>
         <div class="fintrust-subbrand">Hệ thống Cảnh báo Sớm Rủi ro & Thẩm định Cấp Tín dụng Doanh nghiệp Đa Quốc Gia</div>
     </div>
     <div style="text-align: right; font-size: 0.82rem;">
