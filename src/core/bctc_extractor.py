@@ -87,16 +87,140 @@ FINTRUST_12_SCHEMA: List[Tuple[str, str]] = [
     ("110", "Tiền và tương đương tiền"),
     ("130", "Các khoản phải thu ngắn hạn"),
     ("140", "Hàng tồn kho ròng"),
-    ("200", "Tổng Tài sản"),
+    ("270", "Tổng Tài sản"),
     ("310", "Nợ ngắn hạn"),
-    ("311", "Vay và nợ thuê tài chính ngắn hạn"),
+    ("320", "Vay và nợ thuê tài chính ngắn hạn"),
     ("400", "Vốn chủ sở hữu"),
-    ("511", "Doanh thu thuần bán hàng & CCDV"),
-    ("632", "Giá vốn hàng bán"),
-    ("635", "Chi phí tài chính (Lãi vay)"),
+    ("10", "Doanh thu thuần bán hàng & CCDV"),
+    ("11", "Giá vốn hàng bán"),
+    ("22", "Chi phí tài chính (Lãi vay)"),
     ("60", "Lợi nhuận sau thuế TNDN"),
     ("OCF", "Lưu chuyển tiền thuần từ HĐKD"),
 ]
+
+LEGACY_TO_TT200_CODE_MAP: Dict[str, str] = {
+    "200": "270",
+    "311": "320",
+    "511": "10",
+    "632": "11",
+    "635": "22",
+    "23": "22",
+}
+
+_CANONICAL_LABEL_BY_CODE: Dict[str, str] = dict(FINTRUST_12_SCHEMA)
+
+
+def normalize_fintrust_bctc_code(code: Any, label: str = "") -> str:
+    """Chuẩn hóa mã chỉ tiêu BCTC cũ (200/311/511/632/635) về đúng mã chuẩn Thông tư 200 (270/320/10/11/22)."""
+    c = str(code or "").strip().upper()
+    if not c:
+        return ""
+    if c == "200":
+        lbl_clean = _strip_accents(label or "").lower()
+        if "dai han" in lbl_clean:
+            return "200"
+        return "270"
+    if c == "20" and "luu chuyen" in _strip_accents(label or "").lower():
+        return "OCF"
+    return LEGACY_TO_TT200_CODE_MAP.get(c, c)
+
+
+def normalize_bctc_rows_schema(rows: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Chuẩn hóa danh sách 12 dòng BCTC (từ CSDL cũ, JSON hoặc bộ mẫu) sang mã chuẩn Thông tư 200."""
+    if not rows:
+        return []
+    by_code: Dict[str, Dict[str, Any]] = {}
+    extra_rows: List[Dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        item = copy.deepcopy(r)
+        norm_c = normalize_fintrust_bctc_code(item.get("Mã Số", ""), str(item.get("Khoản Mục Kế Toán", "")))
+        item["Mã Số"] = norm_c
+        if norm_c in _CANONICAL_LABEL_BY_CODE:
+            if not str(item.get("Khoản Mục Kế Toán", "")).strip():
+                item["Khoản Mục Kế Toán"] = _CANONICAL_LABEL_BY_CODE[norm_c]
+            # Ưu tiên giữ dòng đã có hiệu chỉnh hoặc mã chuẩn mới nếu trùng cả mã cũ & mã mới trong CSDL
+            prev = by_code.get(norm_c)
+            if prev is None:
+                by_code[norm_c] = item
+            else:
+                prev_diff = abs(float(prev.get("Số Áp Dụng (tỷ VNĐ)", 0.0)) - float(prev.get("Số Gốc OCR (tỷ VNĐ)", 0.0)))
+                curr_diff = abs(float(item.get("Số Áp Dụng (tỷ VNĐ)", 0.0)) - float(item.get("Số Gốc OCR (tỷ VNĐ)", 0.0)))
+                if curr_diff > prev_diff or str(r.get("Mã Số", "")).strip().upper() == norm_c:
+                    by_code[norm_c] = item
+        else:
+            extra_rows.append(item)
+
+    ordered: List[Dict[str, Any]] = []
+    for std_code, std_label in FINTRUST_12_SCHEMA:
+        if std_code in by_code:
+            ordered.append(by_code[std_code])
+        elif len(by_code) >= 6:
+            ordered.append(
+                {
+                    "Mã Số": std_code,
+                    "Khoản Mục Kế Toán": std_label,
+                    "Số Gốc OCR (tỷ VNĐ)": 0.0,
+                    "Số Áp Dụng (tỷ VNĐ)": 0.0,
+                    "Lý Do Điều Chỉnh (Remark)": "",
+                }
+            )
+    ordered.extend(extra_rows)
+    return ordered
+
+
+def parse_accounting_billion_input(raw_val: Any, default: float = 0.0) -> Tuple[float, bool]:
+    """
+    Chuyển đổi giá trị người dùng nhập trên bảng đối soát BCTC (đơn vị: tỷ VNĐ) sang float.
+    Hỗ trợ đầy đủ cả số âm kế toán trong ngoặc đơn `(6.9)`, `(6,9)`, `(1,234.5)` lẫn dấu trừ `-6.9`.
+    Trả về `(parsed_float, is_valid)`.
+    """
+    if raw_val is None:
+        return float(default), True
+    if isinstance(raw_val, (int, float)):
+        if pd.isna(raw_val):
+            return float(default), True
+        return float(raw_val), True
+
+    s = str(raw_val).strip()
+    if not s or s.lower() in ("nan", "none", "null"):
+        return float(default), True
+    if s in ("-", "–", "—", "−", "(0)", "(0.0)", "(0,0)"):
+        return 0.0, True
+
+    is_neg = False
+    if s.startswith("(") and s.endswith(")"):
+        is_neg = True
+        s = s[1:-1].strip()
+    if s.startswith(("-", "−", "–")):
+        is_neg = True
+        s = s[1:].strip()
+    elif s.startswith("+"):
+        s = s[1:].strip()
+
+    # Loại bỏ khoảng trắng & hậu tố đơn vị nếu người dùng lỡ gõ kèm
+    s = re.sub(r"(?i)\b(ty|tỷ|vnd|vnđ)\b", "", s).strip().replace(" ", "")
+    if not s or not re.fullmatch(r"[\d.,]+", s):
+        return float(default), False
+
+    if "." in s and "," in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif s.count(".") >= 2:
+        s = s.replace(".", "")
+    elif s.count(",") >= 2:
+        s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+
+    try:
+        val = float(s)
+        return (-abs(val) if is_neg else val), True
+    except ValueError:
+        return float(default), False
 
 _STATE_MOTTO_RE = re.compile(
     r"cong\s*hoa\s*xa\s*hoi|xa\s*hoi\s*chu\s*nghia|doc\s*lap\s*[-–\s]*t[uw]\s*do|hanh\s*phuc",
@@ -337,13 +461,13 @@ def _extract_panel_excel_metadata_and_items(sheets: Dict[str, pd.DataFrame]) -> 
         (["cash_equivalents", "[110]"], "110"),
         (["current_receivables", "[130]"], "130"),
         (["inventories", "[140]"], "140"),
-        (["total_assets", "[270]"], "200"),
+        (["total_assets", "[270]"], "270"),
         (["current_liabilities", "[310]"], "310"),
-        (["short_term_borrowings", "[320]", "[311]"], "311"),
+        (["short_term_borrowings", "[320]", "[311]"], "320"),
         (["equity", "[400]"], "400"),
-        (["net_sales", "[10]"], "511"),
-        (["cogs", "[11]"], "632"),
-        (["interest_expense", "[23]"], "635"),
+        (["net_sales", "[10]"], "10"),
+        (["cogs", "[11]"], "11"),
+        (["interest_expense", "[23]", "[22]"], "22"),
         (["net_income", "[60]"], "60"),
         (["ocf", "[20 lctt]", "luu chuyen tien"], "OCF"),
     ]
@@ -750,11 +874,11 @@ def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: s
             any(k in lbl_compact for k in ["tongcongtaisan", "tongtaisan", "tongcongnguonvon", "tongnguonvon"])
             or not lbl_compact
         ):
-            return "200"
+            return "270"
         if c == "200" and ("daihan" not in lbl_compact) and (
             "tongtaisan" in lbl_compact or "tongcongtaisan" in lbl_compact or not lbl_compact
         ):
-            return "200"
+            return "270"
         if c == "300" and ("nophaitra" in lbl_compact or not lbl_compact):
             return "_300"
         if c == "310" and ("nonganhan" in lbl_compact or "nonhan" in lbl_compact or not lbl_compact):
@@ -762,9 +886,9 @@ def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: s
         if c == "330" and ("nodaihan" in lbl_compact or not lbl_compact):
             return "_330"
         if c == "320" and ("vay" in lbl_compact or not lbl_compact):
-            return "311"
+            return "320"
         if c == "311" and ("vay" in lbl_compact or (not lbl_compact and stmt == "")):
-            return "311"
+            return "320"
         if c in ("400", "410") and (
             "vonchusohuu" in lbl_compact or "vonchasohuu" in lbl_compact or "vonchusohiru" in lbl_compact or (c == "400" and not lbl_compact)
         ):
@@ -773,17 +897,17 @@ def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: s
     if is_kqkd and stmt != "LCTT":
         if c in ("10", "511") and ("doanhthuthuan" in lbl_compact or "dichvu" in lbl_compact or not lbl_compact):
             if "giamtru" not in lbl_compact:
-                return "511"
+                return "10"
         if c in ("11", "632") and ("giavon" in lbl_compact or "giaven" in lbl_compact or not lbl_compact):
-            return "632"
+            return "11"
         if c == "20" and stmt == "KQKD" and ("loinhuangop" in lbl_compact or not lbl_compact):
             return "_20_GP"
         if c in ("23", "635") and (
             any(k in lbl_compact for k in ["laivay", "chiphitaichinh"]) or (c == "635" and not lbl_compact)
         ):
             if "doanhthu" not in lbl_compact and "thunhap" not in lbl_compact:
-                return "635"
-        if c == "22" and "chiphitaichinh" in lbl_compact and "doanhthu" not in lbl_compact:
+                return "22"
+        if c == "22" and ("chiphitaichinh" in lbl_compact or "laivay" in lbl_compact) and "doanhthu" not in lbl_compact:
             return "_22_FIN"
         if c == "60" and (
             "loinhuansauthue" in lbl_compact
@@ -819,13 +943,13 @@ def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: s
             if c not in ("141", "149"):
                 return "140"
         if any(k in lbl_compact for k in ["tongcongtaisan", "tongtaisan", "tongcongnguonvon", "tongnguonvon"]):
-            return "200"
+            return "270"
         if ("nonganhan" in lbl_compact or "1nonganhan" in lbl_compact) and not any(
             neg in lbl_compact for neg in ["vay", "phaithu", "phaitra", "thue", "noibo"]
         ):
             return "310"
         if ("vayvanothuetaichinhnganhan" in lbl_compact or "vaynganhan" in lbl_compact) and "daihan" not in lbl_compact and "chovay" not in lbl_compact:
-            return "311"
+            return "320"
         if ("vonchusohuu" in lbl_compact or "dvonchusohuu" in lbl_compact) and not any(
             neg in lbl_compact for neg in ["tong", "nophaitra", "khac"]
         ):
@@ -833,11 +957,11 @@ def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: s
 
     if is_kqkd and stmt != "LCTT":
         if "doanhthuthuan" in lbl_compact and "giamtru" not in lbl_compact:
-            return "511"
+            return "10"
         if "giavonhangban" in lbl_compact:
-            return "632"
+            return "11"
         if "chiphilaivay" in lbl_compact and "dathu" not in lbl_compact and "datra" not in lbl_compact:
-            return "635"
+            return "22"
         if "chiphitaichinh" in lbl_compact and "doanhthu" not in lbl_compact and "thu" not in lbl_compact:
             return "_22_FIN"
         if "loinhuansauthue" in lbl_compact and not any(
@@ -857,20 +981,20 @@ def _match_row_to_fintrust_code(code_str: str, label_str: str, statement_hint: s
 def _finalize_aux_items(item_map: Dict[str, float]) -> Dict[str, float]:
     """Áp dụng hằng đẳng thức kế toán từ các mã phụ trợ (_22_FIN, _300, _330, _20_GP) và dọn khóa tạm."""
     out = dict(item_map)
-    if ("635" not in out or out["635"] == 0.0) and out.get("_22_FIN", 0.0) != 0.0:
-        out["635"] = out["_22_FIN"]
+    if ("22" not in out or out["22"] == 0.0) and out.get("_22_FIN", 0.0) != 0.0:
+        out["22"] = out["_22_FIN"]
     if ("310" not in out or out["310"] == 0.0) and out.get("_300", 0.0) > 0 and out.get("_330", 0.0) >= 0:
         inferred_cl = out["_300"] - out["_330"]
         if inferred_cl > 0:
             out["310"] = inferred_cl
-    if ("400" not in out or out["400"] == 0.0) and out.get("200", 0.0) > 0 and out.get("_300", 0.0) > 0:
-        inferred_eq = out["200"] - out["_300"]
+    if ("400" not in out or out["400"] == 0.0) and out.get("270", 0.0) > 0 and out.get("_300", 0.0) > 0:
+        inferred_eq = out["270"] - out["_300"]
         if inferred_eq > 0:
             out["400"] = inferred_eq
-    if ("632" not in out or out["632"] == 0.0) and out.get("511", 0.0) > 0 and out.get("_20_GP", 0.0) != 0.0:
-        inferred_cogs = out["511"] - out["_20_GP"]
+    if ("11" not in out or out["11"] == 0.0) and out.get("10", 0.0) > 0 and out.get("_20_GP", 0.0) != 0.0:
+        inferred_cogs = out["10"] - out["_20_GP"]
         if inferred_cogs > 0:
-            out["632"] = inferred_cogs
+            out["11"] = inferred_cogs
     for k in list(out.keys()):
         if k.startswith("_"):
             del out[k]
@@ -986,7 +1110,7 @@ def _extract_raw_items_by_year_from_excel(raw_bytes: bytes, default_year: int = 
             if not target:
                 continue
 
-            is_explicit_interest = target == "635" and (
+            is_explicit_interest = target == "22" and (
                 _normalize_code_token(c_val) in ("23", "635")
                 or "laivay" in _strip_accents(l_val).lower().replace(" ", "")
             )
@@ -1237,7 +1361,7 @@ def _parse_bctc_pages_to_years(pages: List[str], base_year: int) -> Dict[int, Di
             if len(usable_nums) > 2:
                 usable_nums = usable_nums[-2:]
 
-            is_explicit_interest = target == "635" and (
+            is_explicit_interest = target == "22" and (
                 eff_code in ("23", "635") or "laivay" in _strip_accents(eff_label).lower().replace(" ", "")
             )
             eff_lbl_clean = _strip_accents(eff_label).lower()
@@ -1338,7 +1462,7 @@ def _extract_raw_items_by_year_from_pdf(
 
     latest_items = by_year.get(base_year, {})
     core_matched = sum(1 for c, _ in FINTRUST_12_SCHEMA if latest_items.get(c, 0.0) != 0.0)
-    has_anchor = latest_items.get("200", 0.0) > 0 and latest_items.get("511", 0.0) > 0
+    has_anchor = latest_items.get("270", 0.0) > 0 and latest_items.get("10", 0.0) > 0
 
     used_ocr = False
     if core_matched < 6 or not has_anchor:
@@ -1374,8 +1498,8 @@ def _normalize_to_billions(raw_items: Dict[str, float]) -> Tuple[Dict[str, float
         return {}, "tỷ VNĐ"
 
     anchor = max(
-        abs(raw_items.get("200", 0.0)),
-        abs(raw_items.get("511", 0.0)),
+        abs(raw_items.get("270", raw_items.get("200", 0.0))),
+        abs(raw_items.get("10", raw_items.get("511", 0.0))),
         max((abs(v) for v in raw_items.values()), default=0.0),
     )
     if anchor >= 1e8:
@@ -1391,8 +1515,8 @@ def _normalize_to_billions(raw_items: Dict[str, float]) -> Tuple[Dict[str, float
     scaled: Dict[str, float] = {}
     for code, val in raw_items.items():
         v_bil = val / scale
-        # Giá vốn (632), Chi phí lãi vay (635) và các khoản mục Tài sản/Nợ để trong ngoặc âm -> lấy trị tuyệt đối
-        if code in ("632", "635", "110", "130", "140", "200", "310", "311"):
+        # Giá vốn (11/632), Chi phí tài chính/lãi vay (22/635) và các khoản mục Tài sản/Nợ để trong ngoặc âm -> lấy trị tuyệt đối
+        if code in ("11", "22", "632", "635", "110", "130", "140", "270", "200", "310", "320", "311"):
             v_bil = abs(v_bil)
         scaled[code] = round(v_bil, 2)
     return scaled, detected_unit
@@ -1471,7 +1595,7 @@ def extract_bctc_from_uploaded_files(
     for yr in all_years:
         scaled_yr, u_note = _normalize_to_billions(merged_by_year[yr])
         m_codes = [c for c, _ in FINTRUST_12_SCHEMA if scaled_yr.get(c, 0.0) != 0.0]
-        if len(m_codes) >= 3 and (scaled_yr.get("200", 0.0) > 0 or scaled_yr.get("511", 0.0) > 0):
+        if len(m_codes) >= 3 and (scaled_yr.get("270", 0.0) > 0 or scaled_yr.get("10", 0.0) > 0):
             valid_bctc_by_year[str(yr)] = _build_12_schema_rows(scaled_yr)
             matched_per_year[str(yr)] = len(m_codes)
             if u_note not in unit_notes:

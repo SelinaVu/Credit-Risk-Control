@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import streamlit as st
 
+from src.core.bctc_extractor import normalize_bctc_rows_schema, normalize_fintrust_bctc_code
+
 try:
     from supabase import Client, create_client
     HAS_SUPABASE_SDK = True
@@ -304,9 +306,10 @@ def save_company_profile(
     override_rows: List[Dict[str, Any]] = []
     fin_rows: List[Dict[str, Any]] = []
     for yr_int, rows_for_yr in sorted(year_rows_map.items()):
-        for row in rows_for_yr:
-            code = str(row.get("Mã Số", "")).strip()
+        norm_rows_for_yr = normalize_bctc_rows_schema(rows_for_yr)
+        for row in norm_rows_for_yr:
             name = str(row.get("Khoản Mục Kế Toán", "")).strip()
+            code = normalize_fintrust_bctc_code(row.get("Mã Số", ""), name)
             ocr_val = float(row.get("Số Gốc OCR (tỷ VNĐ)", 0.0))
             app_val = float(row.get("Số Áp Dụng (tỷ VNĐ)", 0.0))
             remark = str(row.get("Lý Do Điều Chỉnh (Remark)", "") or "").strip()
@@ -349,6 +352,13 @@ def save_company_profile(
         try:
             client.table("companies").upsert(company_payload, on_conflict="ticker").execute()
             if override_rows:
+                # Xóa các mã kế toán cũ (200/311/511/632/635) để không bị trùng dòng với mã chuẩn TT200
+                try:
+                    client.table("manual_overrides").delete().eq("ticker", ticker).in_(
+                        "item_code", ["200", "311", "511", "632", "635"]
+                    ).execute()
+                except Exception:
+                    pass
                 client.table("manual_overrides").upsert(
                     override_rows, on_conflict="ticker,year,item_code"
                 ).execute()
@@ -398,6 +408,10 @@ def _save_to_sqlite(
                 company_payload["updated_by"],
                 company_payload["updated_at"],
             ),
+        )
+        cur.execute(
+            "DELETE FROM manual_overrides WHERE ticker = ? AND item_code IN ('200','311','511','632','635')",
+            (company_payload["ticker"],),
         )
         for r in override_rows:
             cur.execute(
@@ -487,6 +501,8 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
                             "Cập Nhật Lúc (UTC)": r.get("updated_at") or "",
                         }
                     )
+                for yr_key in list(by_year_cloud.keys()):
+                    by_year_cloud[yr_key] = normalize_bctc_rows_schema(by_year_cloud[yr_key])
                 avail_cloud_yrs = sorted(by_year_cloud.keys())
                 sel_yr_cloud = str(int(year)) if str(int(year)) in by_year_cloud else (avail_cloud_yrs[-1] if avail_cloud_yrs else str(int(year)))
                 overrides = by_year_cloud.get(sel_yr_cloud, [])
@@ -539,6 +555,8 @@ def load_company_profile(ticker: str, year: int = 2024) -> Optional[Dict[str, An
                     "Cập Nhật Lúc (UTC)": r["updated_at"] or "",
                 }
             )
+        for yr_key in list(by_year_local.keys()):
+            by_year_local[yr_key] = normalize_bctc_rows_schema(by_year_local[yr_key])
         avail_local_yrs = sorted(by_year_local.keys())
         sel_yr_local = str(int(year)) if str(int(year)) in by_year_local else (avail_local_yrs[-1] if avail_local_yrs else str(int(year)))
         overrides = by_year_local.get(sel_yr_local, [])
@@ -908,4 +926,12 @@ def parse_profile_package_json(raw_bytes: bytes) -> Dict[str, Any]:
     data = json.loads(raw_bytes.decode("utf-8"))
     if not isinstance(data, dict) or "company" not in data:
         raise ValueError("Tệp JSON không đúng định dạng Gói Hồ Sơ FinTrust EWS.")
+    if isinstance(data.get("bctc_override_data"), list):
+        data["bctc_override_data"] = normalize_bctc_rows_schema(data["bctc_override_data"])
+    if isinstance(data.get("bctc_by_year"), dict):
+        data["bctc_by_year"] = {
+            str(k): normalize_bctc_rows_schema(v)
+            for k, v in data["bctc_by_year"].items()
+            if isinstance(v, list)
+        }
     return data

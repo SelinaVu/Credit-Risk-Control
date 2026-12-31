@@ -12,6 +12,87 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Optional, Tuple
 
+from src.core.bctc_extractor import normalize_fintrust_bctc_code, parse_accounting_billion_input
+
+
+def compute_hybrid_rating_and_ltv(
+    quant_score: float,
+    qual_score: float,
+    quant_w_pct: int | float = 60,
+) -> Dict[str, Any]:
+    """
+    Nguồn chân lý duy nhất (Single Source of Truth) cho Điểm Hybrid, Hạng tín dụng
+    và Trần LTV khuyến nghị xuyên suốt Bước 4, Bước 5, Bước 6 và Tờ trình PDF.
+    """
+    qw = float(quant_w_pct) / 100.0
+    hybrid_score = round(float(quant_score) * qw + float(qual_score) * (1.0 - qw), 1)
+    if hybrid_score >= 88.0:
+        grade, rec_ltv_pct = "AAA", 80.0
+    elif hybrid_score >= 80.0:
+        grade, rec_ltv_pct = "AA", 75.0
+    elif hybrid_score >= 70.0:
+        grade, rec_ltv_pct = "A", 70.0
+    elif hybrid_score >= 55.0:
+        grade, rec_ltv_pct = "BBB", 60.0
+    else:
+        grade, rec_ltv_pct = "BB", 45.0
+    return {
+        "hybrid_score": hybrid_score,
+        "grade": grade,
+        "rec_ltv_pct": rec_ltv_pct,
+        "max_ltv_label": f"{rec_ltv_pct:.0f}%",
+    }
+
+
+def compute_tt39_working_capital_limit(
+    uw_inputs: Dict[str, Any] | None,
+    rec_ltv_pct: float = 60.0,
+) -> Dict[str, Any]:
+    """
+    Nguồn chân lý duy nhất (Single Source of Truth) tính Nhu cầu Vốn lưu động,
+    Hạn mức vay ngắn hạn tối đa hợp lý theo Thông tư 39/NHNN và kiểm tra vượt nhu cầu / vượt trần LTV
+    đồng nhất 100% giữa Bước 5 và Bước 6.
+    """
+    uw = uw_inputs or {}
+    rev_plan = float(uw.get("rev_plan", 4500.0) or 0.0)
+    cost_plan = float(uw.get("cost_plan", 3850.0) or 0.0)
+    wctr = max(0.5, float(uw.get("wctr", 8.5) or 8.5))
+    total_nwc = cost_plan / wctr
+
+    default_eq_part = round(total_nwc * 0.22, 1)
+    default_other_part = round(total_nwc * 0.15, 1)
+    raw_eq = uw.get("equity_part")
+    raw_other = uw.get("other_part")
+    equity_part = min(total_nwc, max(0.0, float(default_eq_part if raw_eq is None else raw_eq)))
+    other_part = min(total_nwc, max(0.0, float(default_other_part if raw_other is None else raw_other)))
+
+    max_reasonable_loan = round(max(0.0, total_nwc - equity_part - other_part), 1)
+    proposed_limit = round(float(uw.get("proposed_limit", 280.0) or 0.0), 1)
+    collateral_val = round(float(uw.get("collateral_val", 390.0) or 0.0), 1)
+
+    actual_ltv_pct = (proposed_limit / collateral_val) * 100.0 if collateral_val > 0 else 0.0
+    exceed_need_bil = round(max(0.0, proposed_limit - max_reasonable_loan), 1)
+    is_over_need = proposed_limit > (max_reasonable_loan + 0.05)
+    is_over_ltv = actual_ltv_pct > (float(rec_ltv_pct) + 0.05)
+
+    return {
+        "rev_plan_bil": round(rev_plan, 1),
+        "cost_plan_bil": round(cost_plan, 1),
+        "wctr": round(wctr, 2),
+        "total_nwc_bil": round(total_nwc, 1),
+        "equity_part_bil": round(equity_part, 1),
+        "other_part_bil": round(other_part, 1),
+        "max_reasonable_loan_bil": max_reasonable_loan,
+        "proposed_limit_bil": proposed_limit,
+        "collateral_val_bil": collateral_val,
+        "actual_ltv_pct": round(actual_ltv_pct, 1),
+        "rec_ltv_pct": float(rec_ltv_pct),
+        "exceed_need_bil": exceed_need_bil,
+        "exceed_need_pct": round((exceed_need_bil / max_reasonable_loan) * 100.0, 1) if max_reasonable_loan > 0 else 0.0,
+        "is_over_need": is_over_need,
+        "is_over_ltv": is_over_ltv,
+    }
+
 
 def is_big4_unqualified_audit(qual_criteria_state: Dict[str, Any] | None) -> bool:
     """Trả về True nếu DN được kiểm toán bởi Big 4 và có ý kiến Chấp nhận toàn phần."""
@@ -27,33 +108,36 @@ def is_big4_unqualified_audit(qual_criteria_state: Dict[str, Any] | None) -> boo
 def _rows_to_numeric_map(rows: List[Dict[str, Any]] | None) -> Dict[str, float]:
     ov_map: Dict[str, float] = {}
     for row in (rows or []):
-        code = str(row.get("Mã Số", "")).strip()
+        raw_code = str(row.get("Mã Số", "")).strip()
+        lbl = str(row.get("Khoản Mục Kế Toán", "") or "")
+        code = normalize_fintrust_bctc_code(raw_code, lbl)
         if code:
             raw_v = row.get("Số Áp Dụng (tỷ VNĐ)", 0.0)
-            try:
-                num_v = 0.0 if raw_v is None else float(raw_v)
-                if math.isnan(num_v) or math.isinf(num_v):
-                    num_v = 0.0
-            except (TypeError, ValueError):
+            num_v, ok = parse_accounting_billion_input(raw_v, default=0.0)
+            if not ok or math.isnan(num_v) or math.isinf(num_v):
                 num_v = 0.0
             ov_map[code] = num_v
     return ov_map
 
 
 def _extract_year_scalars(ov_map: Dict[str, float], use_defaults: bool = True) -> Dict[str, float]:
-    def _g(code: str, default: float) -> float:
-        return ov_map.get(code, default if use_defaults else 0.0)
+    def _g(code: str, default: float, legacy_code: str = "") -> float:
+        if code in ov_map:
+            return ov_map[code]
+        if legacy_code and legacy_code in ov_map:
+            return ov_map[legacy_code]
+        return default if use_defaults else 0.0
 
     cash = max(0.0, _g("110", 18200.0))
     ar = max(0.0, _g("130", 19500.0))
     inv = max(0.0, _g("140", 8200.0))
-    ta = max(1.0, _g("200", 72000.0))
+    ta = max(1.0, _g("270", 72000.0, "200"))
     cl = max(0.1, _g("310", 29400.0))
-    st_debt = max(0.0, _g("311", 15200.0))
+    st_debt = max(0.0, _g("320", 15200.0, "311"))
     eq = _g("400", 37100.0)
-    sales = max(0.1, _g("511", 62800.0))
-    cogs = max(0.1, _g("632", 38900.0))
-    interest = max(0.01, _g("635", 1120.0))
+    sales = max(0.1, _g("10", 62800.0, "511"))
+    cogs = max(0.1, _g("11", 38900.0, "632"))
+    interest = max(0.01, _g("22", 1120.0, "635"))
     ni = _g("60", 6100.0)
     ocf = _g("OCF", 10500.0)
 
@@ -462,13 +546,16 @@ def compute_dynamic_appraisal_metrics(
     company: Dict[str, Any] | None = None,
     qual_criteria_state: Dict[str, Any] | None = None,
     bctc_by_year: Dict[str, List[Dict[str, Any]]] | None = None,
+    selected_year: Optional[int | str] = None,
 ) -> Dict[str, Any]:
     """
     Tính toán toàn bộ chỉ số Bước 2 (CCC đa năm, Thanh khoản, Toàn vẹn BCTC) và Bước 3 (10 EWS,
     22 Biến kiểm soát động, 8 biến Beneish, 3 biến REM, Điểm Định lượng) từ dữ liệu BCTC.
+    Hỗ trợ chọn niên độ thẩm định bất kỳ (`selected_year`) từ `bctc_by_year`.
     """
     # Chuẩn hóa dữ liệu các năm nếu có `bctc_by_year`
     parsed_years: Dict[int, Dict[str, float]] = {}
+    all_year_scalars: Dict[int, Dict[str, float]] = {}
     if isinstance(bctc_by_year, dict) and bctc_by_year:
         for yr_k, yr_rows in bctc_by_year.items():
             try:
@@ -476,24 +563,52 @@ def compute_dynamic_appraisal_metrics(
             except (TypeError, ValueError):
                 continue
             rmap = _rows_to_numeric_map(yr_rows)
-            if rmap and (rmap.get("200", 0.0) > 0 or rmap.get("511", 0.0) > 0):
-                parsed_years[yr_int] = _extract_year_scalars(rmap, use_defaults=False)
+            if rmap:
+                sc_yr = _extract_year_scalars(rmap, use_defaults=False)
+                all_year_scalars[yr_int] = sc_yr
+                if rmap.get("270", 0.0) > 0 or rmap.get("10", 0.0) > 0:
+                    parsed_years[yr_int] = sc_yr
+
+    req_year: Optional[int] = None
+    if selected_year is not None:
+        try:
+            req_year = int(str(selected_year).strip())
+        except (TypeError, ValueError):
+            req_year = None
 
     ov_map = _rows_to_numeric_map(bctc_override_data)
     use_defaults = len(ov_map) < 12
     curr_scalars = _extract_year_scalars(ov_map, use_defaults=use_defaults)
 
-    if parsed_years:
-        eval_year = max(parsed_years.keys())
-        # Nếu `bctc_override_data` đang truyền vào chính là dữ liệu hiệu lực của năm mới nhất, ưu tiên nó
-        if ov_map and (ov_map.get("200", 0.0) > 0 or ov_map.get("511", 0.0) > 0):
+    if req_year is not None and (req_year in all_year_scalars or req_year in parsed_years):
+        eval_year = req_year
+        if len(all_year_scalars) == 1 and ov_map:
+            curr_scalars = _extract_year_scalars(ov_map, use_defaults=use_defaults)
+            all_year_scalars[eval_year] = curr_scalars
+            if ov_map.get("270", 0.0) > 0 or ov_map.get("10", 0.0) > 0:
+                parsed_years[eval_year] = curr_scalars
+        elif eval_year in parsed_years:
+            curr_scalars = parsed_years[eval_year]
+        else:
+            curr_scalars = all_year_scalars[eval_year]
+    elif parsed_years:
+        eval_year = req_year if (req_year is not None and req_year in parsed_years) else max(parsed_years.keys())
+        # Nếu `bctc_override_data` đang truyền vào chính là dữ liệu hiệu lực của năm mới nhất (khi chưa chỉ định selected_year), ưu tiên nó
+        if req_year is None and ov_map and (ov_map.get("270", 0.0) > 0 or ov_map.get("10", 0.0) > 0):
             parsed_years[eval_year] = curr_scalars
+            all_year_scalars[eval_year] = curr_scalars
         else:
             curr_scalars = parsed_years[eval_year]
     else:
-        eval_year = 2024
+        eval_year = req_year if req_year is not None else 2024
+        if ov_map:
+            all_year_scalars[eval_year] = curr_scalars
 
     prev_scalars = parsed_years.get(eval_year - 1)
+    if prev_scalars is None and parsed_years:
+        earlier_yrs = [y for y in parsed_years.keys() if y < eval_year]
+        if earlier_yrs:
+            prev_scalars = parsed_years[max(earlier_yrs)]
 
     cash = curr_scalars["cash"]
     ar = curr_scalars["ar"]
@@ -698,6 +813,111 @@ def compute_dynamic_appraisal_metrics(
         "WW_Index": {"score": ww_index, "status": ww_status},
     }
 
+    # Nguồn chân lý duy nhất (Single Source of Truth) cho Bảng 10 Chỉ Số EWS Cốt Lõi (Bước 3.1 & Bước 6)
+    ml_prob_pct = risk_prob * 100.0
+    kz_ww_ok = kz_status == "normal" and ww_status == "normal"
+    ben_row_name = (
+        "2. Beneish M-Score (Chỉ báo chu kỳ công nợ - Tham khảo Big4)"
+        if big4_clean
+        else "2. Beneish M-Score (Bóp méo BCTC)"
+    )
+    dec_row_name = (
+        "3. Dechow F-Score (Chỉ báo dồn tích kế toán - Tham khảo Big4)"
+        if big4_clean
+        else "3. Dechow F-Score (Thao túng dồn tích)"
+    )
+
+    ews_10_specs: List[Tuple[str, str, str, str, str]] = [
+        (
+            "1. Altman Z'-Score (Kiệt quệ tài chính)",
+            f"{altman_z:.2f}",
+            "> 2.60 (An toàn)",
+            "normal" if altman_z > 2.60 else ("warning" if altman_z >= 1.10 else "error"),
+            "🟢 An toàn" if altman_z > 2.60 else ("🟡 Vùng xám — Cần theo dõi" if altman_z >= 1.10 else "🔴 Cảnh báo kiệt quệ TC"),
+        ),
+        (
+            ben_row_name,
+            f"{beneish_m:.2f}",
+            "< -1.78 (Ít rủi ro)",
+            "normal" if beneish_m < -1.78 else ("warning" if big4_clean else "error"),
+            "🟢 Ổn định" if beneish_m < -1.78 else ("🟡 Tham khảo dòng tiền (Big4)" if big4_clean else "🔴 Cảnh báo dồn tích"),
+        ),
+        (
+            dec_row_name,
+            f"{dechow_f:.2f}",
+            "< 1.00 (Bình thường)",
+            "normal" if dechow_f < 1.0 else ("warning" if big4_clean else "error"),
+            "🟢 Chất lượng cao" if dechow_f < 1.0 else ("🟡 Tham khảo dồn tích (Big4)" if big4_clean else "🔴 Cảnh báo dồn tích"),
+        ),
+        (
+            "4. Dòng tiền HĐKD bất thường (Ab_CFO)",
+            f"{ab_cfo:+.3f}",
+            ">= -0.02 (Thực chất)",
+            "normal" if ab_cfo >= -0.02 else ("warning" if (big4_clean or ab_cfo >= -0.08) else "error"),
+            "🟢 Tiền về thực" if ab_cfo >= -0.02 else ("🟡 Theo dõi thu hồi tiền" if (big4_clean or ab_cfo >= -0.08) else "🔴 Thâm hụt dòng tiền thực"),
+        ),
+        (
+            "5. Chi phí sản xuất bất thường (Ab_PROD)",
+            f"{ab_prod:+.3f}",
+            "<= +0.05 (Bình thường)",
+            "normal" if ab_prod <= 0.05 else "warning",
+            "🟢 Không tồn kho ảo" if ab_prod <= 0.05 else "🟡 Chú ý giá vốn/tồn kho",
+        ),
+        (
+            "6. Chi phí tùy ý bất thường (Ab_DISEXP)",
+            f"{ab_disexp:+.3f}",
+            ">= -0.03 (Ổn định)",
+            "normal" if ab_disexp >= -0.03 else "warning",
+            "🟢 Chi phí chuẩn" if ab_disexp >= -0.03 else "🟡 Theo dõi chi phí",
+        ),
+        (
+            "7. Ngưỡng đòn bẩy tối ưu U-Curve phân ngành",
+            f"{da_pct:.1f}% (Trần {u_curve_ceiling:.1f}%)",
+            "<= Trần ngành",
+            "normal" if da_pct <= 45.0 else ("warning" if da_pct <= u_curve_ceiling else "error"),
+            "🟢 An toàn" if da_pct <= 45.0 else ("🟡 Tiệm cận trần" if da_pct <= u_curve_ceiling else "🔴 Vượt trần ngành"),
+        ),
+        (
+            "8. Hệ số chi trả lãi vay ICR (EBIT / Lãi vay)",
+            f"{icr:.1f}x",
+            ">= 3.0x",
+            "normal" if icr >= 3.0 else ("warning" if icr >= 1.5 else "error"),
+            "🟢 Năng lực cao" if icr >= 3.0 else ("🟡 Đủ trả lãi nhẹ" if icr >= 1.5 else "🔴 Áp lực lãi vay"),
+        ),
+        (
+            "9. Chỉ số kiệt quệ tài chính KZ & Whited-Wu",
+            f"{kz_index:.2f} / {ww_index:.2f}",
+            "< Ngưỡng báo động",
+            "normal" if kz_ww_ok else "warning",
+            "🟢 Ổn định" if kz_ww_ok else "🟡 Chú ý hạn chế tài chính",
+        ),
+        (
+            "10. Điểm Học máy Cảnh báo sớm (ML EWS Model)",
+            f"{risk_prob:.2f} (XS rủi ro: {ml_prob_pct:.1f}%)",
+            "< 0.35 (An toàn)",
+            "normal" if risk_prob < 0.35 else ("warning" if risk_prob < 0.60 else "error"),
+            "🟢 Rủi ro thấp" if risk_prob < 0.35 else ("🟡 Rủi ro trung bình" if risk_prob < 0.60 else "🔴 Cần thẩm định sâu"),
+        ),
+    ]
+
+    ews_10_table: List[Dict[str, str]] = [
+        {
+            "STT": f"EWS-{idx + 1:02d}",
+            "Tên Mô Hình / Chỉ Số EWS": nm,
+            "Giá Trị Tính Toán": val_txt,
+            "Ngưỡng Rủi Ro": thr_txt,
+            "Đánh Giá Rủi Ro": lbl_txt,
+            "status": st_code,
+        }
+        for idx, (nm, val_txt, thr_txt, st_code, lbl_txt) in enumerate(ews_10_specs)
+    ]
+    ews_10_summary = {
+        "safe": sum(1 for r in ews_10_table if r["status"] == "normal"),
+        "warning": sum(1 for r in ews_10_table if r["status"] == "warning"),
+        "danger": sum(1 for r in ews_10_table if r["status"] == "error"),
+        "total": 10,
+    }
+
     controls_22, controls_summary = _build_dynamic_22_controls(
         curr=curr_scalars,
         prev=prev_scalars,
@@ -707,16 +927,34 @@ def compute_dynamic_appraisal_metrics(
     )
 
     trend_dict = {
-        "2022": {"dso": dso_y1, "dsi": dsi_y1, "dpo": dpo_y1, "ccc": ccc_y1, "wctr": wctr_y1},
-        "2023": {"dso": dso_y2, "dsi": dsi_y2, "dpo": dpo_y2, "ccc": ccc_y2, "wctr": wctr_y2},
-        "2024": {"dso": dso, "dsi": dsi, "dpo": dpo, "ccc": ccc, "wctr": wctr},
+        str(y1_int): {"dso": dso_y1, "dsi": dsi_y1, "dpo": dpo_y1, "ccc": ccc_y1, "wctr": wctr_y1},
+        str(y2_int): {"dso": dso_y2, "dsi": dsi_y2, "dpo": dpo_y2, "ccc": ccc_y2, "wctr": wctr_y2},
+        str(y3_int): {"dso": dso, "dsi": dsi, "dpo": dpo, "ccc": ccc, "wctr": wctr},
     }
-    if str(y1_int) not in trend_dict:
-        trend_dict[str(y1_int)] = trend_dict["2022"]
-    if str(y2_int) not in trend_dict:
-        trend_dict[str(y2_int)] = trend_dict["2023"]
-    if str(y3_int) not in trend_dict:
-        trend_dict[str(y3_int)] = trend_dict["2024"]
+    for legacy_k, mapped_v in (
+        ("2022", trend_dict[str(y1_int)]),
+        ("2023", trend_dict[str(y2_int)]),
+        ("2024", trend_dict[str(y3_int)]),
+    ):
+        if legacy_k not in trend_dict:
+            trend_dict[legacy_k] = mapped_v
+
+    multi_year_raw_bil: Dict[str, Dict[str, float]] = {}
+    for yr_i in sorted(all_year_scalars.keys()):
+        sc = all_year_scalars[yr_i]
+        multi_year_raw_bil[str(yr_i)] = {
+            "cash": sc["cash"], "ar": sc["ar"], "inv": sc["inv"], "ca": sc["ca"], "ta": sc["ta"],
+            "cl": sc["cl"], "st_debt": sc["st_debt"], "ap": sc["ap"], "tl": sc["tl"], "eq": sc["eq"],
+            "sales": sc["sales"], "cogs": sc["cogs"], "gp": sc["gp"], "interest": sc["interest"],
+            "ni": sc["ni"], "ebit": sc["ebit"], "ocf": sc["ocf"],
+        }
+    if str(eval_year) not in multi_year_raw_bil:
+        multi_year_raw_bil[str(eval_year)] = {
+            "cash": cash, "ar": ar, "inv": inv, "ca": ca, "ta": ta,
+            "cl": cl, "st_debt": st_debt, "ap": ap, "tl": tl, "eq": eq,
+            "sales": sales, "cogs": cogs, "gp": gp, "interest": interest,
+            "ni": ni, "ebit": ebit, "ocf": ocf,
+        }
 
     return {
         "eval_year": eval_year,
@@ -726,6 +964,8 @@ def compute_dynamic_appraisal_metrics(
             "sales": sales, "cogs": cogs, "gp": gp, "interest": interest,
             "ni": ni, "ebit": ebit, "ocf": ocf,
         },
+        "multi_year_raw_bil": multi_year_raw_bil,
+        "available_years": sorted(multi_year_raw_bil.keys()),
         "ccc": {
             "dso": dso,
             "dsi": dsi,
@@ -751,6 +991,8 @@ def compute_dynamic_appraisal_metrics(
             "implied_lt_liab_bil": round(implied_lt_liab, 1),
         },
         "ews": ews_dict_for_pdf,
+        "ews_10_table": ews_10_table,
+        "ews_10_summary": ews_10_summary,
         "controls_22": controls_22,
         "controls_summary": controls_summary,
         "beneish_components": {

@@ -229,13 +229,13 @@ def test_slides_10_11_real_ocr_mch_2024_and_pan_2022_accuracy_and_distinct_rem()
     assert mch_map["110"] == pytest.approx(5677.34, abs=1.0)
     assert mch_map["130"] == pytest.approx(1704.72, abs=1.0)
     assert mch_map["140"] == pytest.approx(2582.18, abs=1.0)
-    assert mch_map["200"] == pytest.approx(27899.96, abs=1.0)
+    assert mch_map["270"] == pytest.approx(27899.96, abs=1.0)
     assert mch_map["310"] == pytest.approx(14600.19, abs=1.0)
-    assert mch_map["311"] == pytest.approx(9066.65, abs=1.0)
+    assert mch_map["320"] == pytest.approx(9066.65, abs=1.0)
     assert mch_map["400"] == pytest.approx(11327.83, abs=1.0)
-    assert mch_map["511"] == pytest.approx(30897.23, abs=1.0)
-    assert mch_map["632"] == pytest.approx(16492.54, abs=1.0)
-    assert mch_map["635"] == pytest.approx(327.53, abs=1.0)
+    assert mch_map["10"] == pytest.approx(30897.23, abs=1.0)
+    assert mch_map["11"] == pytest.approx(16492.54, abs=1.0)
+    assert mch_map["22"] == pytest.approx(327.53, abs=1.0)
     assert mch_map["60"] == pytest.approx(7920.54, abs=1.0)
     assert mch_map["OCF"] == pytest.approx(9227.28, abs=1.0)
 
@@ -248,8 +248,8 @@ def test_slides_10_11_real_ocr_mch_2024_and_pan_2022_accuracy_and_distinct_rem()
     assert pan_info["mode"] == "parsed"
     assert "2021" in pan_info["bctc_by_year"] and "2022" in pan_info["bctc_by_year"]
     pan_map = {r["Mã Số"]: r["Số Áp Dụng (tỷ VNĐ)"] for r in pan_rows}
-    assert pan_map["200"] == pytest.approx(16081.60, abs=1.0)
-    assert pan_map["511"] == pytest.approx(13655.10, abs=1.0)
+    assert pan_map["270"] == pytest.approx(16081.60, abs=1.0)
+    assert pan_map["10"] == pytest.approx(13655.10, abs=1.0)
     assert pan_map["OCF"] < 0  # Giữ đúng dòng tiền âm
 
     # Chỉ số REM (Ab_CFO, Ab_PROD, Ab_DISEXP) khác biệt hoàn toàn giữa MCH và PAN

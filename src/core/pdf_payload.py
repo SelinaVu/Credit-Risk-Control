@@ -38,6 +38,7 @@ def build_step5_pdf_payload(
         company=company,
         qual_criteria_state=qual_criteria_state,
         bctc_by_year=bctc_by_year,
+        selected_year=evaluation_year if bctc_by_year else None,
     )
     rb = dyn["raw_bil"]
 

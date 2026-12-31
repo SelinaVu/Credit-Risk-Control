@@ -164,12 +164,12 @@ def test_groundtruth_template_xlsx_metadata_and_12_items():
     assert rmap["110"] == pytest.approx(3.0, abs=0.01)
     assert rmap["130"] == pytest.approx(5.0, abs=0.01)
     assert rmap["140"] == pytest.approx(6.0, abs=0.01)
-    assert rmap["200"] == pytest.approx(25.0, abs=0.01)
+    assert rmap["270"] == pytest.approx(25.0, abs=0.01)
     assert rmap["310"] == pytest.approx(8.0, abs=0.01)
     assert rmap["400"] == pytest.approx(13.0, abs=0.01)
-    assert rmap["511"] == pytest.approx(45.0, abs=0.01)
-    assert rmap["632"] == pytest.approx(35.0, abs=0.01)
-    assert rmap["635"] == pytest.approx(0.8, abs=0.01)
+    assert rmap["10"] == pytest.approx(45.0, abs=0.01)
+    assert rmap["11"] == pytest.approx(35.0, abs=0.01)
+    assert rmap["22"] == pytest.approx(0.8, abs=0.01)
     assert rmap["60"] == pytest.approx(2.9, abs=0.01)
     # Cột AG1 là OCF [20 LCTT] = 4.2 tỷ, KHÔNG được nhầm sang cột AA1 Gross_Profit [20] = 10.0 tỷ
     assert rmap["OCF"] == pytest.approx(4.2, abs=0.01)
@@ -228,14 +228,14 @@ def test_vertical_tt200_excel_with_header_and_subtitle_rows():
     assert rmap["130"] == pytest.approx(112.0, abs=0.01)
     assert rmap["140"] == pytest.approx(98.0, abs=0.01)
     # 270 Tổng cộng tài sản = 400 tỷ, không nhầm sang 200 Tài sản dài hạn = 145 tỷ
-    assert rmap["200"] == pytest.approx(400.0, abs=0.01)
+    assert rmap["270"] == pytest.approx(400.0, abs=0.01)
     assert rmap["310"] == pytest.approx(165.0, abs=0.01)
-    assert rmap["311"] == pytest.approx(92.0, abs=0.01)
+    assert rmap["320"] == pytest.approx(92.0, abs=0.01)
     assert rmap["400"] == pytest.approx(210.0, abs=0.01)
-    assert rmap["511"] == pytest.approx(520.0, abs=0.01)
-    assert rmap["632"] == pytest.approx(405.0, abs=0.01)
-    # Ưu tiên mã 23 (Chi phí lãi vay = 8.4) thay vì mã 22 (Chi phí tài chính = 11.5)
-    assert rmap["635"] == pytest.approx(8.4, abs=0.01)
+    assert rmap["10"] == pytest.approx(520.0, abs=0.01)
+    assert rmap["11"] == pytest.approx(405.0, abs=0.01)
+    # Ưu tiên mã 23 (Chi phí lãi vay = 8.4) đưa vào chỉ tiêu mã 22 thay vì tổng CP tài chính = 11.5
+    assert rmap["22"] == pytest.approx(8.4, abs=0.01)
     assert rmap["60"] == pytest.approx(34.5, abs=0.01)
     assert rmap["OCF"] == pytest.approx(41.2, abs=0.01)
 
@@ -292,13 +292,13 @@ def test_pdf_fcs_metadata_no_truncation_and_12_items_vnd_scale():
     assert rmap["110"] == pytest.approx(85.4, abs=0.05)
     assert rmap["130"] == pytest.approx(210.5, abs=0.05)
     assert rmap["140"] == pytest.approx(345.0, abs=0.05)
-    assert rmap["200"] == pytest.approx(820.9, abs=0.05)
+    assert rmap["270"] == pytest.approx(820.9, abs=0.05)
     assert rmap["310"] == pytest.approx(490.0, abs=0.05)
-    assert rmap["311"] == pytest.approx(315.0, abs=0.05)
+    assert rmap["320"] == pytest.approx(315.0, abs=0.05)
     assert rmap["400"] == pytest.approx(295.0, abs=0.05)
-    assert rmap["511"] == pytest.approx(1450.0, abs=0.05)
-    assert rmap["632"] == pytest.approx(1290.0, abs=0.05)
-    assert rmap["635"] == pytest.approx(19.5, abs=0.05)
+    assert rmap["10"] == pytest.approx(1450.0, abs=0.05)
+    assert rmap["11"] == pytest.approx(1290.0, abs=0.05)
+    assert rmap["22"] == pytest.approx(19.5, abs=0.05)
     assert rmap["60"] == pytest.approx(42.3, abs=0.05)
     assert rmap["OCF"] == pytest.approx(58.6, abs=0.05)
 
@@ -372,8 +372,8 @@ def test_listed_samples_vnm_hpg_distinct_and_fpt_baseline_preserved():
     # BCTC 12 khoản mục khác biệt rõ ràng giữa VNM và HPG
     vnm_map = _rows_to_map(vnm_payload["bctc_override_data"])
     hpg_map = _rows_to_map(hpg_payload["bctc_override_data"])
-    assert vnm_map["200"] == pytest.approx(55050.0)
-    assert hpg_map["200"] == pytest.approx(212500.0)
+    assert vnm_map["270"] == pytest.approx(55050.0)
+    assert hpg_map["270"] == pytest.approx(212500.0)
     assert vnm_map != hpg_map
 
     # CCC, EWS, quant_score và hạn mức Bước 5 khác biệt thực sự
